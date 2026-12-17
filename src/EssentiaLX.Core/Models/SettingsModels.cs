@@ -12,5 +12,8 @@ namespace EssentiaLX.Core.Models
         public int AstDebounceMilliseconds { get; set; } = 300;
         public bool UseNoLockForFilterCount { get; set; } = true;
         public int FilterCountTimeoutSeconds { get; set; } = 30;
+        public ScriptingOptions LastScriptingOptions { get; set; } = new ScriptingOptions();
+        public string LastTemplateId { get; set; } = string.Empty;
+        public string LastDatabaseName { get; set; } = string.Empty;
     }
 }

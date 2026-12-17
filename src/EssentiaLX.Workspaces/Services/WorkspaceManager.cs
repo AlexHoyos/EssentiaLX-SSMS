@@ -7,13 +7,20 @@ using EssentiaLX.Core.Storage;
 
 namespace EssentiaLX.Workspaces.Services
 {
+    public sealed class WorkspaceChangedEventArgs : EventArgs
+    {
+        public string ServerKey { get; set; }
+        public string WorkspaceId { get; set; }
+        public string FolderId { get; set; }
+    }
+
     public sealed class WorkspaceManager
     {
         private readonly WorkspaceRepository _repository;
         private readonly Dictionary<string, ServerWorkspaceStore> _cache =
             new Dictionary<string, ServerWorkspaceStore>(StringComparer.OrdinalIgnoreCase);
 
-        public event EventHandler<string> WorkspacesChanged;
+        public event EventHandler<WorkspaceChangedEventArgs> WorkspacesChanged;
 
         public WorkspaceManager(WorkspaceRepository repository)
         {
@@ -36,7 +43,7 @@ namespace EssentiaLX.Workspaces.Services
             var store = GetStore(serverKey);
             var folder = new WorkspaceFolder { Name = name.Trim(), ParentFolderId = parentFolderId };
             store.Folders.Add(folder);
-            SaveAndNotify(store);
+            SaveAndNotify(store, folderId: folder.Id);
             return folder;
         }
 
@@ -45,7 +52,7 @@ namespace EssentiaLX.Workspaces.Services
             var store = GetStore(serverKey);
             var ws = new WorkspaceDefinition { Name = name.Trim(), FolderId = folderId };
             store.Workspaces.Add(ws);
-            SaveAndNotify(store);
+            SaveAndNotify(store, workspaceId: ws.Id, folderId: folderId);
             return ws;
         }
 
@@ -55,17 +62,18 @@ namespace EssentiaLX.Workspaces.Services
             var ws = store.Workspaces.FirstOrDefault(w => w.Id == workspaceId);
             if (ws == null) return;
             ws.Name = newName.Trim();
-            SaveAndNotify(store);
+            SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);
         }
 
         public void DeleteWorkspace(string serverKey, string workspaceId)
         {
             var store = GetStore(serverKey);
+            var ws = store.Workspaces.FirstOrDefault(w => w.Id == workspaceId);
             store.Workspaces.RemoveAll(w => w.Id == workspaceId);
-            SaveAndNotify(store);
+            SaveAndNotify(store, folderId: ws?.FolderId);
         }
 
-        public void AddDatabaseObject(
+        public bool AddDatabaseObject(
             string serverKey,
             string workspaceId,
             string database,
@@ -93,11 +101,21 @@ namespace EssentiaLX.Workspaces.Services
                     ObjectType = objectType,
                     Urn = urn
                 });
-                SaveAndNotify(store);
+                SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);
+                return true;
             }
+
+            // Aún si ya existía, notificamos para asegurar que el nodo esté refrescado y expandido.
+            WorkspacesChanged?.Invoke(this, new WorkspaceChangedEventArgs
+            {
+                ServerKey = store.ServerKey,
+                WorkspaceId = workspaceId,
+                FolderId = ws.FolderId
+            });
+            return false;
         }
 
-        public void AddSqlScript(string serverKey, string workspaceId, string filePath)
+        public bool AddSqlScript(string serverKey, string workspaceId, string filePath)
         {
             if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("Ruta de script inválida.", nameof(filePath));
             var store = GetStore(serverKey);
@@ -116,8 +134,17 @@ namespace EssentiaLX.Workspaces.Services
                     DisplayName = Path.GetFileName(filePath),
                     FilePath = filePath
                 });
-                SaveAndNotify(store);
+                SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);
+                return true;
             }
+
+            WorkspacesChanged?.Invoke(this, new WorkspaceChangedEventArgs
+            {
+                ServerKey = store.ServerKey,
+                WorkspaceId = workspaceId,
+                FolderId = ws.FolderId
+            });
+            return false;
         }
 
         public void RemoveItem(string serverKey, string workspaceId, string itemId)
@@ -126,13 +153,18 @@ namespace EssentiaLX.Workspaces.Services
             var ws = store.Workspaces.FirstOrDefault(w => w.Id == workspaceId);
             if (ws == null) return;
             ws.Items.RemoveAll(i => i.Id == itemId);
-            SaveAndNotify(store);
+            SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);
         }
 
-        private void SaveAndNotify(ServerWorkspaceStore store)
+        private void SaveAndNotify(ServerWorkspaceStore store, string workspaceId = null, string folderId = null)
         {
             _repository.Save(store);
-            WorkspacesChanged?.Invoke(this, store.ServerKey);
+            WorkspacesChanged?.Invoke(this, new WorkspaceChangedEventArgs
+            {
+                ServerKey = store.ServerKey,
+                WorkspaceId = workspaceId,
+                FolderId = folderId
+            });
         }
 
         private static string NormalizeKey(string serverKey) => (serverKey ?? "default").Trim();

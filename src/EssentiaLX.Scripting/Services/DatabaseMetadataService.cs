@@ -11,6 +11,33 @@ namespace EssentiaLX.Scripting.Services
 {
     public sealed class DatabaseMetadataService
     {
+        public async Task<IReadOnlyList<string>> ListDatabasesAsync(
+            string connectionString,
+            CancellationToken ct = default)
+        {
+            var databases = new List<string>();
+            const string sql = @"
+SELECT name
+FROM sys.databases
+WHERE state = 0
+ORDER BY name;";
+
+            using (var conn = new SqlConnection(connectionString))
+            {
+                await conn.OpenAsync(ct);
+                using (var cmd = new SqlCommand(sql, conn))
+                using (var reader = await cmd.ExecuteReaderAsync(ct))
+                {
+                    while (await reader.ReadAsync(ct))
+                    {
+                        databases.Add(reader.GetString(0));
+                    }
+                }
+            }
+
+            return databases;
+        }
+
         public async Task<IReadOnlyList<DatabaseObjectSummary>> ListDatabaseObjectsAsync(
             string connectionString,
             string databaseName,
