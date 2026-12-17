@@ -143,5 +143,16 @@ namespace EssentiaLX.Core.Tests
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
         }
+
+        [Fact]
+        public void QuickObjectScriptGenerator_TransformsCreateToCreateOrAlter()
+        {
+            string proc = "SET ANSI_NULLS ON\r\nGO\r\nCREATE PROCEDURE [dbo].[sp_Demo] AS SELECT 1;";
+            string transformed = EssentiaLX.Scripting.Services.QuickObjectScriptGenerator.TransformCreateToCreateOrAlter(proc);
+
+            Assert.Contains("CREATE OR ALTER PROCEDURE [dbo].[sp_Demo]", transformed);
+            // Idempotente si ya tiene CREATE OR ALTER
+            Assert.Equal(transformed, EssentiaLX.Scripting.Services.QuickObjectScriptGenerator.TransformCreateToCreateOrAlter(transformed));
+        }
     }
 }

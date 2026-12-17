@@ -1,0 +1,56 @@
+﻿<Project>
+	<Import Project="Sdk.props" Sdk="Microsoft.NET.Sdk" />
+
+	<PropertyGroup>
+		<TargetFramework>net48</TargetFramework>
+		<Platforms>x64</Platforms>
+		<UseWPF>true</UseWPF>
+		<UseWindowsForms>true</UseWindowsForms>
+		<RootNamespace>EssentiaLX.Vsix</RootNamespace>
+		<AssemblyName>EssentiaLX.Vsix</AssemblyName>
+		<CreateVsixContainer>true</CreateVsixContainer>
+		<GeneratePkgDefFile>true</GeneratePkgDefFile>
+		<UseCodebase>true</UseCodebase>
+		<IncludeAssemblyInVSIXContainer>true</IncludeAssemblyInVSIXContainer>
+		<IncludeDebugSymbolsInVSIXContainer>false</IncludeDebugSymbolsInVSIXContainer>
+		<CopyBuildOutputToOutputDirectory>true</CopyBuildOutputToOutputDirectory>
+		<DeployExtension>false</DeployExtension>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<ProjectReference Include="..\EssentiaLX.Core\EssentiaLX.Core.csproj">
+			<Name>EssentiaLX.Core</Name>
+		</ProjectReference>
+		<ProjectReference Include="..\EssentiaLX.Scripting\EssentiaLX.Scripting.csproj">
+			<Name>EssentiaLX.Scripting</Name>
+		</ProjectReference>
+		<ProjectReference Include="..\EssentiaLX.Workspaces\EssentiaLX.Workspaces.csproj">
+			<Name>EssentiaLX.Workspaces</Name>
+		</ProjectReference>
+		<ProjectReference Include="..\EssentiaLX.Editor\EssentiaLX.Editor.csproj">
+			<Name>EssentiaLX.Editor</Name>
+			<IncludeOutputGroupsInVSIX>BuiltProjectOutputGroup%3bBuiltProjectOutputGroupDependencies%3bGetCopyToOutputDirectoryItems%3bSatelliteDllsProjectOutputGroup%3b</IncludeOutputGroupsInVSIX>
+			<IncludeOutputGroupsInVSIXLocalOnly>DebugSymbolsProjectOutputGroup%3b</IncludeOutputGroupsInVSIXLocalOnly>
+		</ProjectReference>
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.VisualStudio.SDK" Version="17.12.40392" ExcludeAssets="runtime" />
+		<PackageReference Include="Microsoft.VSSDK.BuildTools" Version="17.14.2139" PrivateAssets="all" GeneratePathProperty="true" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<VSCTCompile Include="EssentiaLxPackage.vsct">
+			<ResourceName>Menus.ctmenu</ResourceName>
+		</VSCTCompile>
+		<None Update="source.extension.vsixmanifest">
+			<SubType>Designer</SubType>
+		</None>
+	</ItemGroup>
+	<ItemGroup>
+		<Reference Include="System.Design" />
+	</ItemGroup>
+	<Import Project="Sdk.targets" Sdk="Microsoft.NET.Sdk" />
+	<Import Project="$(PkgMicrosoft_VSSDK_BuildTools)\tools\vssdk\Microsoft.VsSDK.targets"
+			Condition="'$(PkgMicrosoft_VSSDK_BuildTools)' != '' and Exists('$(PkgMicrosoft_VSSDK_BuildTools)\tools\vssdk\Microsoft.VsSDK.targets')" />
+</Project>

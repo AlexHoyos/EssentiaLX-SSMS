@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
+  <Extern href="stdidcmd.h"/>
+  <Extern href="vsshlids.h"/>
+
+  <Commands package="guidEssentiaLxPackage">
+    <Menus>
+      <Menu guid="guidEssentiaLxCmdSet" id="EssentiaLxTopMenu" priority="0x0700" type="Menu">
+        <Parent guid="guidSHLMainMenu" id="IDG_VS_MM_TOOLSADDINS"/>
+        <Strings>
+          <ButtonText>EssentiaLX-SSMS</ButtonText>
+        </Strings>
+      </Menu>
+    </Menus>
+
+    <Groups>
+      <Group guid="guidEssentiaLxCmdSet" id="EssentiaLxMenuGroup" priority="0x0600">
+        <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTopMenu"/>
+      </Group>
+      <Group guid="guidEssentiaLxCmdSet" id="SqlEditorContextGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN"/>
+      </Group>
+      <Group guid="guidEssentiaLxCmdSet" id="DocTabContextGroup" priority="0x0600">
+        <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_EZDOCWINTAB"/>
+      </Group>
+    </Groups>
+
+    <Buttons>
+      <Button guid="guidEssentiaLxCmdSet" id="cmdidGenerateScripts" priority="0x0100" type="Button">
+        <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxMenuGroup"/>
+        <Strings>
+          <ButtonText>Generar Scripts con Plantillas y Filtros...</ButtonText>
+        </Strings>
+      </Button>
+
+      <Button guid="guidEssentiaLxCmdSet" id="cmdidAddActiveScriptToWorkspace" priority="0x0200" type="Button">
+        <Parent guid="guidEssentiaLxCmdSet" id="SqlEditorContextGroup"/>
+        <Strings>
+          <ButtonText>Agregar a zona de trabajo...</ButtonText>
+        </Strings>
+      </Button>
+
+      <Button guid="guidEssentiaLxCmdSet" id="cmdidAddDocTabToWorkspace" priority="0x0200" type="Button">
+        <Parent guid="guidEssentiaLxCmdSet" id="DocTabContextGroup"/>
+        <Strings>
+          <ButtonText>Agregar a zona de trabajo...</ButtonText>
+        </Strings>
+      </Button>
+    </Buttons>
+  </Commands>
+
+  <CommandPlacements>
+    <!-- Menú contextual nativo del editor de consultas SQL de SSMS (clic derecho en cualquier parte del script) -->
+    <CommandPlacement guid="guidEssentiaLxCmdSet" id="SqlEditorContextGroup" priority="0x0600">
+      <Parent guid="guidSqlQueryEditorCmdSet" id="IDM_SQL_EDITOR_CONTEXT"/>
+    </CommandPlacement>
+
+    <!-- También disponible en el menú Herramientas > EssentiaLX-SSMS -->
+    <CommandPlacement guid="guidEssentiaLxCmdSet" id="cmdidAddActiveScriptToWorkspace" priority="0x0200">
+      <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxMenuGroup"/>
+    </CommandPlacement>
+  </CommandPlacements>
+
+  <KeyBindings>
+    <!-- Atajo Ctrl+K, Ctrl+Z para agregar el script activo a una zona de trabajo -->
+    <KeyBinding guid="guidEssentiaLxCmdSet" id="cmdidAddActiveScriptToWorkspace"
+                editor="guidVSStd97" key1="K" mod1="Control" key2="Z" mod2="Control" />
+  </KeyBindings>
+
+  <Symbols>
+    <GuidSymbol name="guidEssentiaLxPackage" value="{7E41F901-8C44-4A89-9D2B-3F81E2B41001}" />
+    <GuidSymbol name="guidEssentiaLxCmdSet" value="{7E41F901-8C44-4A89-9D2B-3F81E2B41002}">
+      <IDSymbol name="EssentiaLxTopMenu" value="0x1000" />
+      <IDSymbol name="EssentiaLxMenuGroup" value="0x1020" />
+      <IDSymbol name="SqlEditorContextGroup" value="0x1021" />
+      <IDSymbol name="DocTabContextGroup" value="0x1022" />
+      <IDSymbol name="cmdidGenerateScripts" value="0x0100" />
+      <IDSymbol name="cmdidAddActiveScriptToWorkspace" value="0x0101" />
+      <IDSymbol name="cmdidAddDocTabToWorkspace" value="0x0102" />
+    </GuidSymbol>
+
+    <!-- CommandSet nativo del Editor de Consultas SQL de SSMS -->
+    <GuidSymbol name="guidSqlQueryEditorCmdSet" value="{33F13AC3-80BB-4ECB-85BC-225435603A5E}">
+      <IDSymbol name="IDM_SQL_EDITOR_CONTEXT" value="0x0050" />
+    </GuidSymbol>
+  </Symbols>
+</CommandTable>

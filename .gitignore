@@ -4,5 +4,6 @@ obj/
 *.user
 *.suo
 *.vsix
+!src/EssentiaLX.Vsix
 TestResults/
 packages/

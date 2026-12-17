@@ -1,14 +1,49 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Reflection;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 using EssentiaLX.Core.Storage;
 using EssentiaLX.Workspaces.Services;
 
 namespace EssentiaLX.Workspaces.ObjectExplorer
 {
+    public enum NativeScriptMode
+    {
+        Insert,
+        Create,
+        AlterOrCreate
+    }
+
+    public sealed class NativeDatabaseObjectInfo
+    {
+        public string ServerKey { get; set; }
+        public string Database { get; set; }
+        public string Schema { get; set; }
+        public string Name { get; set; }
+        public string ObjectType { get; set; }
+        public string Urn { get; set; }
+
+        public string DisplayTypeEs
+        {
+            get
+            {
+                switch ((ObjectType ?? string.Empty).ToLowerInvariant())
+                {
+                    case "table": return "Tabla";
+                    case "view": return "Vista";
+                    case "storedprocedure": return "Procedimiento";
+                    case "function": return "Función";
+                    case "trigger": return "Trigger";
+                    default: return "Objeto";
+                }
+            }
+        }
+    }
+
     /// <summary>
     /// Puente de integración con el Object Explorer de SSMS para inyectar la carpeta
     /// "Zonas de trabajo", delegar subnodos/menús nativos por URN y manejar acciones contextuales.
@@ -18,6 +53,15 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private const string FolderIconKey = "EssentiaLX_Folder";
         private const string ObjectIconKey = "EssentiaLX_DatabaseObject";
         private const string ScriptIconKey = "EssentiaLX_SqlScript";
+        private const string NativeMenuItemTag = "EssentiaLX_NativeMenu";
+
+        private static readonly Regex UrnDatabaseRegex = new Regex(
+            @"Database\[@Name='(?<db>(?:''|[^'])+)'\]",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex UrnObjectRegex = new Regex(
+            @"/(?<type>Table|View|StoredProcedure|UserDefinedFunction|Trigger)\[@Name='(?<name>(?:''|[^'])+)'(?:\s+and\s+@Schema='(?<schema>(?:''|[^'])+)')?\]",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private readonly WorkspaceManager _workspaceManager;
         private readonly FileLogger _logger;
@@ -26,7 +70,11 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private readonly Action<string> _onOpenSqlScript;
         private readonly Action<string, string, string> _onRequestRenameWorkspace;
         private readonly Action<string, string, string, string> _onRequestRenameScript;
+        private readonly Action<NativeDatabaseObjectInfo, NativeScriptMode> _onRequestIncludeObjectAsScript;
+        private readonly Action<NativeDatabaseObjectInfo> _onRequestAddNativeObjectReference;
+        private readonly HashSet<ContextMenuStrip> _hookedContextMenus = new HashSet<ContextMenuStrip>();
         private TreeView _objectExplorerTree;
+        private TreeNode _lastRightClickedNativeNode;
 
         public ObjectExplorerBridge(
             WorkspaceManager workspaceManager,
@@ -35,7 +83,9 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             Action<string, string> onRequestAddScriptDialog,
             Action<string> onOpenSqlScript,
             Action<string, string, string> onRequestRenameWorkspace = null,
-            Action<string, string, string, string> onRequestRenameScript = null)
+            Action<string, string, string, string> onRequestRenameScript = null,
+            Action<NativeDatabaseObjectInfo, NativeScriptMode> onRequestIncludeObjectAsScript = null,
+            Action<NativeDatabaseObjectInfo> onRequestAddNativeObjectReference = null)
         {
             _workspaceManager = workspaceManager;
             _logger = logger;
@@ -44,6 +94,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             _onOpenSqlScript = onOpenSqlScript;
             _onRequestRenameWorkspace = onRequestRenameWorkspace;
             _onRequestRenameScript = onRequestRenameScript;
+            _onRequestIncludeObjectAsScript = onRequestIncludeObjectAsScript;
+            _onRequestAddNativeObjectReference = onRequestAddNativeObjectReference;
             _workspaceManager.WorkspacesChanged += OnWorkspacesChanged;
         }
 
@@ -60,6 +112,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _objectExplorerTree.AfterExpand += OnTreeAfterExpand;
                 _objectExplorerTree.NodeMouseDoubleClick += OnNodeDoubleClick;
                 _objectExplorerTree.NodeMouseClick += OnNodeMouseClick;
+                _objectExplorerTree.ContextMenuStripChanged += OnTreeContextMenuStripChanged;
+                AttachNativeContextMenuHook(_objectExplorerTree.ContextMenuStrip);
 
                 InjectWorkspacesIntoAllServerNodes();
             }
@@ -531,7 +585,13 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private void OnNodeMouseClick(object sender, TreeNodeMouseClickEventArgs e)
         {
             if (e.Button != MouseButtons.Right || e.Node == null) return;
-            if (!(e.Node.Tag is WorkspaceNodeTag tag)) return;
+            if (!(e.Node.Tag is WorkspaceNodeTag tag))
+            {
+                _lastRightClickedNativeNode = e.Node;
+                AttachNativeContextMenuHook(e.Node.ContextMenuStrip);
+                AttachNativeContextMenuHook(_objectExplorerTree?.ContextMenuStrip);
+                return;
+            }
 
             _objectExplorerTree.SelectedNode = e.Node;
 
@@ -610,14 +670,237 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
         }
 
+        private void OnTreeContextMenuStripChanged(object sender, EventArgs e)
+        {
+            AttachNativeContextMenuHook(_objectExplorerTree?.ContextMenuStrip);
+        }
+
+        private void AttachNativeContextMenuHook(ContextMenuStrip menu)
+        {
+            if (menu == null || menu.IsDisposed) return;
+            if (_hookedContextMenus.Add(menu))
+            {
+                menu.Opening += OnNativeContextMenuOpening;
+            }
+        }
+
+        private void OnNativeContextMenuOpening(object sender, CancelEventArgs e)
+        {
+            if (!(sender is ContextMenuStrip menu) || menu.IsDisposed) return;
+
+            try
+            {
+                RemoveInjectedNativeMenuItems(menu);
+
+                TreeNode targetNode = _objectExplorerTree?.SelectedNode ?? _lastRightClickedNativeNode;
+                if (targetNode == null || targetNode.Tag is WorkspaceNodeTag) return;
+
+                var info = TryResolveNativeDatabaseObject(targetNode);
+                if (info == null) return;
+
+                var sep = new ToolStripSeparator { Tag = NativeMenuItemTag };
+                var includeSubMenu = new ToolStripMenuItem($"Incluir {info.DisplayTypeEs} a la zona de trabajo como")
+                {
+                    Tag = NativeMenuItemTag
+                };
+
+                if (string.Equals(info.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+                {
+                    includeSubMenu.DropDownItems.Add("INSERT", null, (_, __) =>
+                        _onRequestIncludeObjectAsScript?.Invoke(info, NativeScriptMode.Insert));
+                }
+
+                includeSubMenu.DropDownItems.Add("CREATE", null, (_, __) =>
+                    _onRequestIncludeObjectAsScript?.Invoke(info, NativeScriptMode.Create));
+
+                includeSubMenu.DropDownItems.Add("ALTER OR CREATE", null, (_, __) =>
+                    _onRequestIncludeObjectAsScript?.Invoke(info, NativeScriptMode.AlterOrCreate));
+
+                menu.Items.Add(sep);
+                menu.Items.Add(includeSubMenu);
+
+                if (_onRequestAddNativeObjectReference != null)
+                {
+                    var addRefItem = new ToolStripMenuItem($"Agregar {info.DisplayTypeEs} a zona de trabajo...")
+                    {
+                        Tag = NativeMenuItemTag
+                    };
+                    addRefItem.Click += (_, __) => _onRequestAddNativeObjectReference(info);
+                    menu.Items.Add(addRefItem);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("Error al inyectar opciones de EssentiaLX en menú contextual de Object Explorer.", ex);
+            }
+        }
+
+        private static void RemoveInjectedNativeMenuItems(ContextMenuStrip menu)
+        {
+            for (int i = menu.Items.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(menu.Items[i].Tag as string, NativeMenuItemTag, StringComparison.Ordinal))
+                {
+                    menu.Items.RemoveAt(i);
+                }
+            }
+        }
+
+        private static NativeDatabaseObjectInfo TryResolveNativeDatabaseObject(TreeNode node)
+        {
+            if (node == null) return null;
+
+            TreeNode root = node;
+            while (root.Parent != null) root = root.Parent;
+            string serverKey = root.Text;
+
+            // Estrategia 1: URN / Context desde el nodo nativo de SSMS
+            string urn = ExtractUrnFromNode(node);
+            if (!string.IsNullOrWhiteSpace(urn))
+            {
+                var objMatch = UrnObjectRegex.Match(urn);
+                var dbMatch = UrnDatabaseRegex.Match(urn);
+                if (objMatch.Success && dbMatch.Success)
+                {
+                    string rawType = objMatch.Groups["type"].Value;
+                    string normalizedType = string.Equals(rawType, "UserDefinedFunction", StringComparison.OrdinalIgnoreCase)
+                        ? "Function"
+                        : rawType;
+                    string schema = objMatch.Groups["schema"].Success
+                        ? objMatch.Groups["schema"].Value.Replace("''", "'")
+                        : "dbo";
+                    string name = objMatch.Groups["name"].Value.Replace("''", "'");
+                    string db = dbMatch.Groups["db"].Value.Replace("''", "'");
+
+                    return new NativeDatabaseObjectInfo
+                    {
+                        ServerKey = serverKey,
+                        Database = db,
+                        Schema = schema,
+                        Name = name,
+                        ObjectType = normalizedType,
+                        Urn = urn
+                    };
+                }
+            }
+
+            // Estrategia 2: Resolver por jerarquía de carpetas del árbol (ES / EN)
+            string parentText = (node.Parent?.Text ?? string.Empty).Trim();
+            string inferredType = InferObjectTypeFromParentFolder(parentText);
+            if (string.IsNullOrEmpty(inferredType)) return null;
+
+            string database = FindDatabaseAncestorName(node);
+            if (string.IsNullOrWhiteSpace(database)) return null;
+
+            string nodeText = (node.Text ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(nodeText)) return null;
+
+            string parsedSchema = "dbo";
+            string parsedName = nodeText;
+            int dot = nodeText.IndexOf('.');
+            if (dot > 0 && dot < nodeText.Length - 1)
+            {
+                parsedSchema = nodeText.Substring(0, dot).Trim('[', ']', ' ');
+                parsedName = nodeText.Substring(dot + 1).Trim('[', ']', ' ');
+            }
+
+            return new NativeDatabaseObjectInfo
+            {
+                ServerKey = serverKey,
+                Database = database,
+                Schema = parsedSchema,
+                Name = parsedName,
+                ObjectType = inferredType,
+                Urn = $"Server[@Name='{serverKey}']/Database[@Name='{database}']/{inferredType}[@Name='{parsedName}' and @Schema='{parsedSchema}']"
+            };
+        }
+
+        private static string ExtractUrnFromNode(TreeNode node)
+        {
+            if (node == null) return null;
+
+            var t = node.GetType();
+            foreach (string propName in new[] { "Context", "Urn", "InvariantName" })
+            {
+                var p = t.GetProperty(propName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                object val = p?.GetValue(node);
+                if (val != null)
+                {
+                    string s = val.ToString();
+                    if (!string.IsNullOrWhiteSpace(s) && s.IndexOf("Database[@Name=", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        return s;
+                    }
+                }
+            }
+
+            var infoProp = t.GetProperty("NodeInformation", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            object infoObj = infoProp?.GetValue(node);
+            if (infoObj != null)
+            {
+                foreach (string propName in new[] { "Context", "Urn", "InvariantName" })
+                {
+                    var p = infoObj.GetType().GetProperty(propName, BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                    object val = p?.GetValue(infoObj);
+                    if (val != null)
+                    {
+                        string s = val.ToString();
+                        if (!string.IsNullOrWhiteSpace(s) && s.IndexOf("Database[@Name=", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            return s;
+                        }
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        private static string InferObjectTypeFromParentFolder(string folderText)
+        {
+            if (string.IsNullOrWhiteSpace(folderText)) return null;
+            string lower = folderText.ToLowerInvariant();
+            if (lower == "tables" || lower == "tablas") return "Table";
+            if (lower == "views" || lower == "vistas") return "View";
+            if (lower == "stored procedures" || lower == "procedimientos almacenados") return "StoredProcedure";
+            if (lower.Contains("function") || lower.Contains("funci")) return "Function";
+            if (lower == "triggers" || lower == "desencadenadores") return "Trigger";
+            return null;
+        }
+
+        private static string FindDatabaseAncestorName(TreeNode node)
+        {
+            TreeNode current = node?.Parent;
+            while (current != null && current.Parent != null)
+            {
+                string parentText = (current.Parent.Text ?? string.Empty).Trim().ToLowerInvariant();
+                if (parentText == "databases" || parentText == "bases de datos")
+                {
+                    return current.Text;
+                }
+                current = current.Parent;
+            }
+            return null;
+        }
+
         public void Dispose()
         {
             _workspaceManager.WorkspacesChanged -= OnWorkspacesChanged;
+            foreach (var menu in _hookedContextMenus)
+            {
+                if (menu != null && !menu.IsDisposed)
+                {
+                    menu.Opening -= OnNativeContextMenuOpening;
+                }
+            }
+            _hookedContextMenus.Clear();
+
             if (_objectExplorerTree != null)
             {
                 _objectExplorerTree.AfterExpand -= OnTreeAfterExpand;
                 _objectExplorerTree.NodeMouseDoubleClick -= OnNodeDoubleClick;
                 _objectExplorerTree.NodeMouseClick -= OnNodeMouseClick;
+                _objectExplorerTree.ContextMenuStripChanged -= OnTreeContextMenuStripChanged;
             }
         }
     }

@@ -1,0 +1,53 @@
+<Window x:Class="EssentiaLX.Vsix.UI.AddObjectToWorkspaceDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Agregar Objeto a Zona de Trabajo" Width="520" Height="300" WindowStartupLocation="CenterScreen">
+    <Grid Margin="14">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="115"/>
+            <ColumnDefinition Width="*"/>
+            <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+
+        <TextBlock Grid.Row="0" Grid.Column="0" Text="Base de datos:" VerticalAlignment="Center" Margin="0,5"/>
+        <ComboBox x:Name="DatabaseCombo" Grid.Row="0" Grid.Column="1" Margin="0,5,6,5"
+                  IsEditable="True" SelectionChanged="OnDatabaseSelectionChanged"/>
+        <Button Grid.Row="0" Grid.Column="2" Content="Recargar" Click="OnReloadClick" Padding="10,3" Margin="0,5"/>
+
+        <TextBlock Grid.Row="1" Grid.Column="0" Text="Tipo de objeto:" VerticalAlignment="Center" Margin="0,5"/>
+        <ComboBox x:Name="TypeCombo" Grid.Row="1" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,5"
+                  SelectedIndex="0" SelectionChanged="OnFilterChanged">
+            <ComboBoxItem Content="Todos"/>
+            <ComboBoxItem Content="Table"/>
+            <ComboBoxItem Content="View"/>
+            <ComboBoxItem Content="StoredProcedure"/>
+            <ComboBoxItem Content="Function"/>
+            <ComboBoxItem Content="Trigger"/>
+        </ComboBox>
+
+        <TextBlock Grid.Row="2" Grid.Column="0" Text="Esquema:" VerticalAlignment="Center" Margin="0,5"/>
+        <ComboBox x:Name="SchemaCombo" Grid.Row="2" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,5"
+                  IsEditable="True" SelectionChanged="OnFilterChanged"/>
+
+        <TextBlock Grid.Row="3" Grid.Column="0" Text="Objeto:" VerticalAlignment="Center" Margin="0,5"/>
+        <ComboBox x:Name="ObjectCombo" Grid.Row="3" Grid.Column="1" Grid.ColumnSpan="2" Margin="0,5"
+                  IsEditable="True" IsTextSearchEnabled="True" DisplayMemberPath="DisplayLabel"
+                  SelectionChanged="OnObjectSelectionChanged"/>
+
+        <TextBlock x:Name="StatusText" Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="3"
+                   VerticalAlignment="Center" TextWrapping="Wrap" Foreground="Gray" Margin="0,6"/>
+
+        <StackPanel Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="3" Orientation="Horizontal" HorizontalAlignment="Right">
+            <Button x:Name="AddButton" Content="Agregar" IsDefault="True" Click="OnAddClick" Padding="14,5" Margin="0,0,8,0"/>
+            <Button Content="Cancelar" IsCancel="True" Padding="14,5"/>
+        </StackPanel>
+    </Grid>
+</Window>

@@ -1,0 +1,221 @@
+<Window x:Class="EssentiaLX.Vsix.UI.GenerateScriptsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="EssentiaLX-SSMS — Generar Scripts con Plantillas y Filtros"
+        Width="1020" Height="700" WindowStartupLocation="CenterScreen">
+    <Grid Margin="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- Barra de Plantillas (Módulo 1) -->
+        <DockPanel Grid.Row="0" Margin="0,0,0,10">
+            <TextBlock Text="Plantilla:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0"/>
+            <ComboBox x:Name="TemplatesCombo" Width="210" DisplayMemberPath="Name" SelectionChanged="OnTemplateSelected" Margin="0,0,10,0"/>
+            <TextBlock Text="Nombre:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+            <TextBox x:Name="TemplateNameBox" Width="190" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+            <Button Content="Guardar plantilla" Click="OnSaveTemplateClick" Padding="10,4" Margin="0,0,6,0"/>
+            <Button Content="Importar..." Click="OnImportTemplateClick" Padding="10,4" Margin="0,0,6,0"/>
+            <Button Content="Exportar..." Click="OnExportTemplateClick" Padding="10,4" Margin="0,0,6,0"/>
+            <Button Content="Eliminar" Click="OnDeleteTemplateClick" Padding="10,4"/>
+        </DockPanel>
+
+        <!-- Cuerpo Principal -->
+        <TabControl x:Name="MainTabControl" Grid.Row="1">
+            <!-- Pestaña 1: Conexión y Objetos -->
+            <TabItem Header="1. Conexión y Objetos">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <DockPanel Grid.Row="0" Margin="0,0,0,8">
+                        <TextBlock Text="Conexión:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="ConnectionStringBox" Width="380" VerticalContentAlignment="Center" Margin="0,0,10,0"
+                                 Text="Server=localhost;Database=master;Integrated Security=True;TrustServerCertificate=True;"/>
+                        <TextBlock Text="Base de datos:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="DatabaseNameCombo" Width="180" IsEditable="True" Margin="0,0,8,0"/>
+                        <Button Content="BDs" Click="OnRefreshDatabasesClick" Padding="8,3" Margin="0,0,6,0" ToolTip="Cargar lista de bases de datos del servidor"/>
+                        <Button Content="Cargar objetos" Click="OnLoadObjectsClick" Padding="10,3" FontWeight="SemiBold"/>
+                    </DockPanel>
+
+                    <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,0,0,6">
+                        <Button Content="Seleccionar todo" Click="OnSelectAllClick" Padding="8,3" Margin="0,0,6,0"/>
+                        <Button Content="Deseleccionar todo" Click="OnDeselectAllClick" Padding="8,3" Margin="0,0,12,0"/>
+                        <Button Content="Configurar filtros (WHERE)..." Click="OnOpenFiltersTabClick" Padding="10,3" FontWeight="SemiBold"/>
+                    </StackPanel>
+
+                    <DataGrid x:Name="ObjectsGrid" Grid.Row="2" AutoGenerateColumns="False" CanUserAddRows="False">
+                        <DataGrid.Columns>
+                            <DataGridCheckBoxColumn Header="Incluir"
+                                                    Binding="{Binding IsSelected, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                    Width="60"/>
+                            <DataGridTextColumn Header="Tipo" Binding="{Binding ObjectType}" IsReadOnly="True" Width="130"/>
+                            <DataGridTextColumn Header="Esquema" Binding="{Binding Schema}" IsReadOnly="True" Width="100"/>
+                            <DataGridTextColumn Header="Nombre" Binding="{Binding Name}" IsReadOnly="True" Width="*"/>
+                            <DataGridTextColumn Header="Filtro WHERE" Binding="{Binding WherePreview}" IsReadOnly="True" Width="250"/>
+                            <DataGridTemplateColumn Header="Filtro" Width="90">
+                                <DataGridTemplateColumn.CellTemplate>
+                                    <DataTemplate>
+                                        <Button Content="Filtrar..."
+                                                Click="OnRowFilterButtonClick"
+                                                IsEnabled="{Binding IsTable}"
+                                                Padding="6,1" Margin="2"/>
+                                    </DataTemplate>
+                                </DataGridTemplateColumn.CellTemplate>
+                            </DataGridTemplateColumn>
+                        </DataGrid.Columns>
+                    </DataGrid>
+                </Grid>
+            </TabItem>
+
+            <!-- Pestaña 2: Filtros INSERT / DELETE (Módulo 2) -->
+            <TabItem x:Name="FiltersTab" Header="2. Filtros INSERT / DELETE">
+                <Grid Margin="8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,10">
+                        <TextBlock Text="Tabla:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,6,0"/>
+                        <ComboBox x:Name="FilterTableCombo" Width="280" DisplayMemberPath="FullName"
+                                  SelectionChanged="OnFilterTableChanged" Margin="0,0,14,0"/>
+                        <CheckBox x:Name="EnableFilterCheck" Content="Activar filtro WHERE" VerticalAlignment="Center"
+                                  Checked="OnFilterOptionChanged" Unchecked="OnFilterOptionChanged" Margin="0,0,14,0"/>
+                        <CheckBox x:Name="RawSqlModeCheck" Content="Modo T-SQL libre" VerticalAlignment="Center"
+                                  Checked="OnRawSqlModeToggled" Unchecked="OnRawSqlModeToggled"/>
+                    </StackPanel>
+
+                    <!-- Constructor Visual de Filtros -->
+                    <Grid x:Name="VisualFilterPanel" Grid.Row="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="0,0,0,6">
+                            <Button Content="+ Agregar condición" Click="OnAddConditionClick" Padding="10,3" Margin="0,0,8,0"/>
+                            <Button Content="Quitar seleccionada" Click="OnRemoveConditionClick" Padding="10,3" Margin="0,0,12,0"/>
+                            <TextBlock x:Name="ColumnsStatusText" VerticalAlignment="Center" Foreground="Gray"/>
+                        </StackPanel>
+
+                        <DataGrid x:Name="ConditionsGrid" Grid.Row="1" AutoGenerateColumns="False" CanUserAddRows="False"
+                                  CellEditEnding="OnConditionCellEdited">
+                            <DataGrid.Columns>
+                                <DataGridComboBoxColumn x:Name="ConnectorColumn" Header="Conector" Width="85"
+                                                        SelectedItemBinding="{Binding LogicalConnector, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <DataGridComboBoxColumn x:Name="ColumnNameColumn" Header="Columna" Width="190"
+                                                        SelectedItemBinding="{Binding Column, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <DataGridComboBoxColumn x:Name="OperatorColumn" Header="Operador" Width="115"
+                                                        SelectedItemBinding="{Binding Operator, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <DataGridTextColumn Header="Valor" Width="*"
+                                                    Binding="{Binding Value, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                <DataGridTextColumn Header="Valor 2 (BETWEEN)" Width="160"
+                                                    Binding="{Binding SecondaryValue, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
+
+                    <!-- Editor T-SQL Libre -->
+                    <Grid x:Name="RawSqlPanel" Grid.Row="1" Visibility="Collapsed">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+                        <TextBlock Grid.Row="0" Text="Condición WHERE en T-SQL libre (ejemplo: FechaAlta > '2026-12-01' AND Activo = 1):" Margin="0,0,0,4"/>
+                        <TextBox x:Name="RawWhereTextBox" Grid.Row="1" AcceptsReturn="True" FontFamily="Consolas"
+                                 VerticalScrollBarVisibility="Auto" TextChanged="OnRawWhereTextChanged"/>
+                    </Grid>
+
+                    <!-- Vista previa WHERE -->
+                    <DockPanel Grid.Row="2" Margin="0,8,0,0">
+                        <TextBlock Text="Vista previa WHERE:" VerticalAlignment="Center" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                        <TextBox x:Name="WherePreviewBox" IsReadOnly="True" FontFamily="Consolas" Background="#F5F5F5" VerticalContentAlignment="Center"/>
+                    </DockPanel>
+
+                    <!-- Acciones de filtro -->
+                    <StackPanel Grid.Row="3" Orientation="Horizontal" Margin="0,10,0,0">
+                        <Button Content="Aplicar filtro a tabla" Click="OnApplyFilterToTableClick" Padding="12,4" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                        <Button Content="Limpiar filtro" Click="OnClearFilterClick" Padding="10,4" Margin="0,0,8,0"/>
+                        <Button Content="Validar y Contar" Click="OnValidateAndCountClick" Padding="10,4" Margin="0,0,12,0"/>
+                        <TextBlock x:Name="FilterValidationText" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                    </StackPanel>
+                </Grid>
+            </TabItem>
+
+            <!-- Pestaña 3: Opciones y Salida -->
+            <TabItem Header="3. Opciones y Salida">
+                <Grid Margin="10">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                    </Grid.RowDefinitions>
+
+                    <Grid Grid.Row="0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+
+                        <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                            <TextBlock Text="Opciones DDL" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <CheckBox x:Name="OptDropCheck" Content="Incluir DROP TABLE / DROP OBJECT" Margin="0,3"/>
+                            <CheckBox x:Name="OptCreateCheck" Content="Incluir CREATE TABLE / CREATE OBJECT" IsChecked="True" Margin="0,3"/>
+                            <CheckBox x:Name="OptIfNotExistsCheck" Content="Incluir IF EXISTS / IF NOT EXISTS" IsChecked="True" Margin="0,3"/>
+                            <CheckBox x:Name="OptUseDbCheck" Content="Incluir USE [BaseDeDatos]" IsChecked="True" Margin="0,3"/>
+                            <CheckBox x:Name="OptIndexesCheck" Content="Incluir Índices" IsChecked="True" Margin="0,3"/>
+                            <CheckBox x:Name="OptFkCheck" Content="Incluir Llaves Foráneas" IsChecked="True" Margin="0,3"/>
+                            <CheckBox x:Name="OptTriggersCheck" Content="Incluir Triggers" Margin="0,3"/>
+                        </StackPanel>
+
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="Opciones DML (INSERT / DELETE)" FontWeight="SemiBold" Margin="0,0,0,6"/>
+                            <StackPanel Orientation="Horizontal" Margin="0,4">
+                                <TextBlock Text="Datos DML:" VerticalAlignment="Center" Width="135"/>
+                                <ComboBox x:Name="DataModeCombo" Width="210" SelectedIndex="1">
+                                    <ComboBoxItem Content="None"/>
+                                    <ComboBoxItem Content="Insert"/>
+                                    <ComboBoxItem Content="Delete"/>
+                                    <ComboBoxItem Content="DeleteAndInsert"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,4">
+                                <TextBlock Text="Estilo DELETE:" VerticalAlignment="Center" Width="135"/>
+                                <ComboBox x:Name="DeleteStyleCombo" Width="210" SelectedIndex="0">
+                                    <ComboBoxItem Content="WhereClause"/>
+                                    <ComboBoxItem Content="RowByRowPrimaryKey"/>
+                                </ComboBox>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" Margin="0,4">
+                                <TextBlock Text="Filas por lote GO:" VerticalAlignment="Center" Width="135"/>
+                                <TextBox x:Name="RowsPerBatchBox" Width="90" Text="1000" VerticalContentAlignment="Center"/>
+                            </StackPanel>
+                            <CheckBox x:Name="OptIdentityInsertCheck" Content="Incluir SET IDENTITY_INSERT ON/OFF" IsChecked="True" Margin="0,6,0,4"/>
+                            <Button Content="Guardar opciones seleccionadas" Click="OnSaveOptionsClick" HorizontalAlignment="Left" Padding="10,4" Margin="0,8,0,0"/>
+                        </StackPanel>
+                    </Grid>
+
+                    <TextBlock Grid.Row="1" Text="Vista previa del script generado:" FontWeight="SemiBold" Margin="0,12,0,4"/>
+                    <TextBox x:Name="ScriptOutputBox" Grid.Row="2" IsReadOnly="True" FontFamily="Consolas"
+                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+                </Grid>
+            </TabItem>
+        </TabControl>
+
+        <DockPanel Grid.Row="2" Margin="0,10,0,0">
+            <TextBlock x:Name="StatusText" VerticalAlignment="Center"/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                <Button Content="Generar Script" Click="OnGenerateScriptClick" Padding="14,5" FontWeight="SemiBold" Margin="0,0,8,0"/>
+                <Button Content="Cerrar" IsCancel="True" Padding="14,5"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
+</Window>
