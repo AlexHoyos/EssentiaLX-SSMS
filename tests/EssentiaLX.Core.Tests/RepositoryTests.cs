@@ -121,5 +121,27 @@ namespace EssentiaLX.Core.Tests
                 if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
             }
         }
+
+        [Fact]
+        public void AppDataPaths_WorkspaceScripts_NormalizesAndPersistsPath()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "EssentiaLX_Test_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var paths = new AppDataPaths(tempDir);
+                string scriptPath = paths.GetWorkspaceScriptFilePath("ws-1234", "ConsultaMensual");
+
+                Assert.EndsWith(".sql", scriptPath, StringComparison.OrdinalIgnoreCase);
+                Assert.Contains(Path.Combine("workspaces", "scripts", "ws-1234"), scriptPath);
+                Assert.True(Directory.Exists(Path.GetDirectoryName(scriptPath)));
+
+                File.WriteAllText(scriptPath, "SELECT 1;");
+                Assert.Equal("SELECT 1;", File.ReadAllText(scriptPath));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
     }
 }

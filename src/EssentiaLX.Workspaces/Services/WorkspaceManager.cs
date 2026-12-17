@@ -115,12 +115,103 @@ namespace EssentiaLX.Workspaces.Services
             return false;
         }
 
-        public bool AddSqlScript(string serverKey, string workspaceId, string filePath)
+        public bool ScriptExistsInWorkspace(string workspaceId, string scriptName)
+        {
+            string targetPath = _repository.Paths.GetWorkspaceScriptFilePath(workspaceId, scriptName);
+            return File.Exists(targetPath);
+        }
+
+        public WorkspaceItem SaveScriptToWorkspace(
+            string serverKey,
+            string workspaceId,
+            string scriptName,
+            string content,
+            bool overwrite = true)
+        {
+            var store = GetStore(serverKey);
+            var ws = store.Workspaces.FirstOrDefault(w => w.Id == workspaceId)
+                ?? throw new InvalidOperationException("Zona de trabajo no encontrada.");
+
+            string normalizedName = AppDataPaths.NormalizeSqlScriptFileName(scriptName);
+            string targetPath = _repository.Paths.GetWorkspaceScriptFilePath(workspaceId, normalizedName);
+
+            if (File.Exists(targetPath) && !overwrite)
+            {
+                throw new IOException($"Ya existe un script llamado '{normalizedName}' en esta zona de trabajo.");
+            }
+
+            File.WriteAllText(targetPath, content ?? string.Empty, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+            var existing = ws.Items.FirstOrDefault(i =>
+                i.ItemType == WorkspaceItemType.SqlScript &&
+                string.Equals(i.FilePath, targetPath, StringComparison.OrdinalIgnoreCase));
+
+            if (existing != null)
+            {
+                existing.DisplayName = normalizedName;
+                SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);
+                return existing;
+            }
+
+            var item = new WorkspaceItem
+            {
+                ItemType = WorkspaceItemType.SqlScript,
+                DisplayName = normalizedName,
+                FilePath = targetPath
+            };
+            ws.Items.Add(item);
+            SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);
+            return item;
+        }
+
+        public WorkspaceItem RenameSqlScript(string serverKey, string workspaceId, string itemId, string newName)
+        {
+            var store = GetStore(serverKey);
+            var ws = store.Workspaces.FirstOrDefault(w => w.Id == workspaceId)
+                ?? throw new InvalidOperationException("Zona de trabajo no encontrada.");
+
+            var item = ws.Items.FirstOrDefault(i => i.Id == itemId && i.ItemType == WorkspaceItemType.SqlScript)
+                ?? throw new InvalidOperationException("Script no encontrado en la zona de trabajo.");
+
+            string normalizedName = AppDataPaths.NormalizeSqlScriptFileName(newName);
+            string oldPath = item.FilePath;
+
+            if (!string.IsNullOrWhiteSpace(oldPath) && File.Exists(oldPath))
+            {
+                string wsScriptsDir = _repository.Paths.GetWorkspaceScriptsDirectory(workspaceId);
+                bool isManagedInWorkspace = oldPath.StartsWith(wsScriptsDir, StringComparison.OrdinalIgnoreCase);
+
+                if (isManagedInWorkspace)
+                {
+                    string newPath = Path.Combine(wsScriptsDir, normalizedName);
+                    if (!string.Equals(oldPath, newPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (File.Exists(newPath))
+                        {
+                            throw new IOException($"Ya existe un script llamado '{normalizedName}' en esta zona de trabajo.");
+                        }
+
+                        File.Move(oldPath, newPath);
+                        item.FilePath = newPath;
+                    }
+                }
+            }
+
+            item.DisplayName = normalizedName;
+            SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);
+            return item;
+        }
+
+        public bool AddSqlScript(string serverKey, string workspaceId, string filePath, string displayName = null)
         {
             if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("Ruta de script inválida.", nameof(filePath));
             var store = GetStore(serverKey);
             var ws = store.Workspaces.FirstOrDefault(w => w.Id == workspaceId)
                 ?? throw new InvalidOperationException("Zona de trabajo no encontrada.");
+
+            string effectiveName = string.IsNullOrWhiteSpace(displayName)
+                ? Path.GetFileName(filePath)
+                : AppDataPaths.NormalizeSqlScriptFileName(displayName);
 
             bool exists = ws.Items.Any(i =>
                 i.ItemType == WorkspaceItemType.SqlScript &&
@@ -131,7 +222,7 @@ namespace EssentiaLX.Workspaces.Services
                 ws.Items.Add(new WorkspaceItem
                 {
                     ItemType = WorkspaceItemType.SqlScript,
-                    DisplayName = Path.GetFileName(filePath),
+                    DisplayName = effectiveName,
                     FilePath = filePath
                 });
                 SaveAndNotify(store, workspaceId: workspaceId, folderId: ws.FolderId);

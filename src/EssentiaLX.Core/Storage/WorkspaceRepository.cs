@@ -9,6 +9,7 @@ namespace EssentiaLX.Core.Storage
     public sealed class WorkspaceRepository
     {
         private readonly AppDataPaths _paths;
+        public AppDataPaths Paths => _paths;
         private static readonly JsonSerializerOptions JsonOptions = new JsonSerializerOptions
         {
             WriteIndented = true,

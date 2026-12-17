@@ -24,6 +24,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private readonly Action<string, string> _onRequestAddObjectDialog;
         private readonly Action<string, string> _onRequestAddScriptDialog;
         private readonly Action<string> _onOpenSqlScript;
+        private readonly Action<string, string, string> _onRequestRenameWorkspace;
+        private readonly Action<string, string, string, string> _onRequestRenameScript;
         private TreeView _objectExplorerTree;
 
         public ObjectExplorerBridge(
@@ -31,13 +33,17 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             FileLogger logger,
             Action<string, string> onRequestAddObjectDialog,
             Action<string, string> onRequestAddScriptDialog,
-            Action<string> onOpenSqlScript)
+            Action<string> onOpenSqlScript,
+            Action<string, string, string> onRequestRenameWorkspace = null,
+            Action<string, string, string, string> onRequestRenameScript = null)
         {
             _workspaceManager = workspaceManager;
             _logger = logger;
             _onRequestAddObjectDialog = onRequestAddObjectDialog;
             _onRequestAddScriptDialog = onRequestAddScriptDialog;
             _onOpenSqlScript = onOpenSqlScript;
+            _onRequestRenameWorkspace = onRequestRenameWorkspace;
+            _onRequestRenameScript = onRequestRenameScript;
             _workspaceManager.WorkspacesChanged += OnWorkspacesChanged;
         }
 
@@ -551,6 +557,10 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 menu.Items.Add("Agregar objeto...", null, (_, __) => _onRequestAddObjectDialog?.Invoke(tag.ServerKey, tag.WorkspaceId));
                 menu.Items.Add("Agregar script...", null, (_, __) => _onRequestAddScriptDialog?.Invoke(tag.ServerKey, tag.WorkspaceId));
                 menu.Items.Add(new ToolStripSeparator());
+                if (_onRequestRenameWorkspace != null)
+                {
+                    menu.Items.Add("Cambiar nombre...", null, (_, __) => _onRequestRenameWorkspace(tag.ServerKey, tag.WorkspaceId, e.Node.Text));
+                }
                 menu.Items.Add("Refrescar", null, (_, __) =>
                 {
                     InjectWorkspacesIntoAllServerNodes(tag.ServerKey, expandWorkspaceId: tag.WorkspaceId);
@@ -562,6 +572,12 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 if (tag.Kind == "SqlScript" && tag.Item != null)
                 {
                     menu.Items.Add("Abrir script", null, (_, __) => _onOpenSqlScript?.Invoke(tag.Item.FilePath));
+                    if (_onRequestRenameScript != null)
+                    {
+                        menu.Items.Add("Cambiar nombre...", null, (_, __) =>
+                            _onRequestRenameScript(tag.ServerKey, tag.WorkspaceId, tag.Item.Id, tag.Item.GetEffectiveLabel()));
+                    }
+                    menu.Items.Add(new ToolStripSeparator());
                 }
                 menu.Items.Add("Quitar de zona de trabajo", null, (_, __) =>
                 {
