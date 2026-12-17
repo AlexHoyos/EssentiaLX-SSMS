@@ -1,0 +1,27 @@
+<UserControl x:Class="EssentiaLX.Editor.Adornments.ReferencesPopupControl"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             MinWidth="420" MaxWidth="640" MaxHeight="280">
+    <Border Background="#252526" BorderBrush="#3F3F46" BorderThickness="1" CornerRadius="4" Padding="8">
+        <DockPanel>
+            <TextBlock x:Name="HeaderText" DockPanel.Dock="Top" Foreground="#DCDCDC" FontWeight="SemiBold" Margin="0,0,0,6"/>
+            <ListBox x:Name="ReferencesList" Background="#1E1E1E" Foreground="#D4D4D4" BorderThickness="0"
+                     MouseDoubleClick="OnReferenceActivated" KeyDown="OnReferenceKeyDown">
+                <ListBox.ItemTemplate>
+                    <DataTemplate>
+                        <Grid Margin="2">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="65"/>
+                                <ColumnDefinition Width="75"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="{Binding LineLabel}" Foreground="#569CD6" FontFamily="Consolas"/>
+                            <TextBlock Grid.Column="1" Text="{Binding UsageLabel}" Foreground="#CE9178" FontSize="11"/>
+                            <TextBlock Grid.Column="2" Text="{Binding Preview}" Foreground="#D4D4D4" FontFamily="Consolas" TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+                    </DataTemplate>
+                </ListBox.ItemTemplate>
+            </ListBox>
+        </DockPanel>
+    </Border>
+</UserControl>

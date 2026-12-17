@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <LangVersion>10.0</LangVersion>
+    <Deterministic>true</Deterministic>
+    <Nullable>disable</Nullable>
+    <Company>EssentiaLX</Company>
+    <Product>EssentiaLX-SSMS</Product>
+    <Version>1.0.0</Version>
+    <!-- Ruta por defecto de instalación de SSMS 21 (64-bit). Sobrescribir si se instaló en otra ubicación -->
+    <Ssms21InstallDir Condition="'$(Ssms21InstallDir)' == ''">C:\Program Files\Microsoft SQL Server Management Studio 21\Release\Common7\IDE\</Ssms21InstallDir>
+  </PropertyGroup>
+</Project>

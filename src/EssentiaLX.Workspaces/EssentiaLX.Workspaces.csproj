@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <Platforms>x64</Platforms>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace>EssentiaLX.Workspaces</RootNamespace>
+    <AssemblyName>EssentiaLX.Workspaces</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\EssentiaLX.Core\EssentiaLX.Core.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Reference Include="Microsoft.SqlServer.Management.UserSettings" Condition="Exists('$(Ssms21InstallDir)Microsoft.SqlServer.Management.UserSettings.dll')">
+      <HintPath>$(Ssms21InstallDir)Microsoft.SqlServer.Management.UserSettings.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="SqlWorkbench.Interfaces" Condition="Exists('$(Ssms21InstallDir)SqlWorkbench.Interfaces.dll')">
+      <HintPath>$(Ssms21InstallDir)SqlWorkbench.Interfaces.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="ObjectExplorer" Condition="Exists('$(Ssms21InstallDir)ObjectExplorer.dll')">
+      <HintPath>$(Ssms21InstallDir)ObjectExplorer.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
+  <Metadata>
+    <Identity Id="EssentiaLX.SSMS.9e3d7b2a-4c12-4c7d-9f1a-22a1b8e9c001" Version="1.0.3" Language="es-MX" Publisher="EssentiaLX" />
+    <DisplayName>EssentiaLX-SSMS</DisplayName>
+    <Description xml:space="preserve">Add-On para SQL Server Management Studio: Plantillas de Generar Scripts, filtros en INSERT/DELETE, Zonas de Trabajo en Object Explorer y navegación/referencias de variables T-SQL.</Description>
+    <Tags>SSMS;SQL Server;T-SQL;Workspaces;Scripting;CodeLens</Tags>
+  </Metadata>
+  <Installation AllUsers="true">
+    <InstallationTarget Id="Microsoft.VisualStudio.Ssms" Version="[21.0,)">
+      <ProductArchitecture>amd64</ProductArchitecture>
+    </InstallationTarget>
+  </Installation>
+  <Dependencies>
+    <Dependency Id="Microsoft.Framework.NDP" DisplayName="Microsoft .NET Framework" Version="[4.8,)" />
+  </Dependencies>
+  <Prerequisites>
+    <Prerequisite Id="Microsoft.VisualStudio.Component.CoreEditor" Version="[17.0,)" DisplayName="Visual Studio core editor" />
+  </Prerequisites>
+  <Assets>
+    <Asset Type="Microsoft.VisualStudio.VsPackage" Path="|EssentiaLX.Vsix;PkgdefProjectOutputGroup|" />
+    <Asset Type="Microsoft.VisualStudio.MefComponent" Path="|EssentiaLX.Editor|" />
+  </Assets>
+</PackageManifest>

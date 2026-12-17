@@ -1,0 +1,289 @@
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
+using EssentiaLX.Core.Storage;
+using EssentiaLX.Scripting.Services;
+using EssentiaLX.Vsix.Commands;
+using EssentiaLX.Vsix.Options;
+using EssentiaLX.Vsix.UI;
+using EssentiaLX.Workspaces.ObjectExplorer;
+using EssentiaLX.Workspaces.Services;
+using Microsoft.VisualStudio.Shell;
+using Microsoft.VisualStudio.Shell.Interop;
+
+namespace EssentiaLX.Vsix
+{
+    [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
+    [InstalledProductRegistration("EssentiaLX-SSMS", "Herramientas de gestión y desarrollo para SSMS", "1.0")]
+    [ProvideMenuResource("Menus.ctmenu", 1)]
+    [ProvideOptionPage(typeof(EssentiaLxOptionsPage), "EssentiaLX-SSMS", "General", 0, 0, true)]
+    [ProvideAutoLoad(UIContextGuids80.NoSolution, PackageAutoLoadFlags.BackgroundLoad)]
+    [Guid(PackageGuidString)]
+    public sealed class EssentiaLxPackage : AsyncPackage
+    {
+        public const string PackageGuidString = "7E41F901-8C44-4A89-9D2B-3F81E2B41001";
+        public static readonly Guid CommandSetGuid = new Guid("7E41F901-8C44-4A89-9D2B-3F81E2B41002");
+
+        public AppDataPaths AppPaths { get; private set; }
+        public FileLogger Logger { get; private set; }
+        public SettingsRepository SettingsRepository { get; private set; }
+        public TemplateRepository TemplateRepository { get; private set; }
+        public WorkspaceManager WorkspaceManager { get; private set; }
+        private ObjectExplorerBridge _oeBridge;
+
+        protected override async Task InitializeAsync(CancellationToken cancellationToken, IProgress<ServiceProgressData> progress)
+        {
+            AppPaths = new AppDataPaths();
+            Logger = new FileLogger(AppPaths);
+            SettingsRepository = new SettingsRepository(AppPaths);
+            TemplateRepository = new TemplateRepository(AppPaths);
+            WorkspaceManager = new WorkspaceManager(new WorkspaceRepository(AppPaths));
+
+            await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
+
+            await GenerateScriptsCommand.InitializeAsync(this);
+            await AddActiveScriptToWorkspaceCommand.InitializeAsync(this);
+
+            _oeBridge = new ObjectExplorerBridge(
+                WorkspaceManager,
+                Logger,
+                onRequestAddObjectDialog: (serverKey, wsId) =>
+                {
+                    string connStr = GetActiveConnectionString(serverKey);
+                    var dlg = new AddObjectToWorkspaceDialog(WorkspaceManager, serverKey, wsId, connStr, Logger);
+                    dlg.ShowDialog();
+                },
+                onRequestAddScriptDialog: (serverKey, wsId) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    var ofd = new Microsoft.Win32.OpenFileDialog
+                    {
+                        Filter = "Scripts SQL (*.sql)|*.sql|Todos los archivos (*.*)|*.*",
+                        Multiselect = true,
+                        Title = "Agregar script(s) a la zona de trabajo"
+                    };
+                    if (ofd.ShowDialog() == true)
+                    {
+                        foreach (string file in ofd.FileNames)
+                        {
+                            try
+                            {
+                                string defaultName = System.IO.Path.GetFileName(file);
+                                var prompt = new PromptTextDialog(
+                                    "Guardar Script en Zona de Trabajo",
+                                    "Nombre con el que se guardará el script en la zona de trabajo:",
+                                    defaultName);
+
+                                if (prompt.ShowDialog() != true) continue;
+
+                                string targetName = AppDataPaths.NormalizeSqlScriptFileName(prompt.InputText);
+                                if (WorkspaceManager.ScriptExistsInWorkspace(wsId, targetName))
+                                {
+                                    var confirm = System.Windows.MessageBox.Show(
+                                        $"Ya existe un script llamado '{targetName}' en esta zona de trabajo. ¿Deseas reemplazarlo?",
+                                        "EssentiaLX-SSMS",
+                                        System.Windows.MessageBoxButton.YesNo,
+                                        System.Windows.MessageBoxImage.Question);
+                                    if (confirm != System.Windows.MessageBoxResult.Yes) continue;
+                                }
+
+                                string content = System.IO.File.Exists(file)
+                                    ? System.IO.File.ReadAllText(file)
+                                    : string.Empty;
+
+                                var savedItem = WorkspaceManager.SaveScriptToWorkspace(
+                                    serverKey,
+                                    wsId,
+                                    targetName,
+                                    content,
+                                    overwrite: true);
+
+                                if (System.IO.File.Exists(savedItem.FilePath))
+                                {
+                                    VsShellUtilities.OpenDocument(this, savedItem.FilePath);
+                                }
+                            }
+                            catch (Exception ex)
+                            {
+                                Logger.Error($"Error al agregar script '{file}' a la zona de trabajo.", ex);
+                                System.Windows.MessageBox.Show(ex.Message, "EssentiaLX-SSMS", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+                            }
+                        }
+                    }
+                },
+                onOpenSqlScript: filePath =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    if (System.IO.File.Exists(filePath))
+                    {
+                        VsShellUtilities.OpenDocument(this, filePath);
+                    }
+                },
+                onRequestRenameWorkspace: (serverKey, wsId, currentName) =>
+                {
+                    var prompt = new PromptTextDialog(
+                        "Cambiar nombre de Zona de Trabajo",
+                        "Nuevo nombre para la zona de trabajo:",
+                        currentName);
+                    if (prompt.ShowDialog() == true)
+                    {
+                        WorkspaceManager.RenameWorkspace(serverKey, wsId, prompt.InputText);
+                    }
+                },
+                onRequestRenameScript: (serverKey, wsId, itemId, currentName) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    var prompt = new PromptTextDialog(
+                        "Cambiar nombre de Script",
+                        "Nuevo nombre para el script en la zona de trabajo:",
+                        currentName);
+                    if (prompt.ShowDialog() == true)
+                    {
+                        try
+                        {
+                            var renamed = WorkspaceManager.RenameSqlScript(serverKey, wsId, itemId, prompt.InputText);
+                            if (renamed != null && System.IO.File.Exists(renamed.FilePath))
+                            {
+                                // Si estaba abierto con el nombre anterior o el usuario quiere continuar editando, se mantiene accesible.
+                                Logger.Info($"Script renombrado a '{renamed.DisplayName}' en '{renamed.FilePath}'.");
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            Logger.Error("Error al renombrar script en la zona de trabajo.", ex);
+                            System.Windows.MessageBox.Show(ex.Message, "EssentiaLX-SSMS", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+                        }
+                    }
+                },
+                onRequestIncludeObjectAsScript: (objInfo, mode) =>
+                {
+                    _ = JoinableTaskFactory.RunAsync(async () =>
+                    {
+                        await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+                        await HandleIncludeObjectAsScriptAsync(objInfo, mode);
+                    });
+                },
+                onRequestAddNativeObjectReference: objInfo =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    var picker = new WorkspacePickerDialog(WorkspaceManager, objInfo.ServerKey, $"{objInfo.Schema}.{objInfo.Name}");
+                    if (picker.ShowDialog() == true && !string.IsNullOrWhiteSpace(picker.SelectedWorkspaceId))
+                    {
+                        WorkspaceManager.AddDatabaseObject(
+                            objInfo.ServerKey,
+                            picker.SelectedWorkspaceId,
+                            objInfo.Database,
+                            objInfo.Schema,
+                            objInfo.Name,
+                            objInfo.ObjectType,
+                            objInfo.Urn);
+                    }
+                });
+
+            TryAttachObjectExplorer();
+            Logger.Info("EssentiaLX-SSMS inicializado correctamente.");
+        }
+
+        private async Task HandleIncludeObjectAsScriptAsync(NativeDatabaseObjectInfo objInfo, NativeScriptMode mode)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+            try
+            {
+                string suffix = mode == NativeScriptMode.Insert
+                    ? "INSERT"
+                    : mode == NativeScriptMode.Create
+                        ? "CREATE"
+                        : "ALTER_OR_CREATE";
+                string defaultName = $"{objInfo.Schema}.{objInfo.Name}_{suffix}.sql";
+
+                var picker = new WorkspacePickerDialog(WorkspaceManager, objInfo.ServerKey, defaultName);
+                if (picker.ShowDialog() != true || string.IsNullOrWhiteSpace(picker.SelectedWorkspaceId))
+                {
+                    return;
+                }
+
+                string targetName = AppDataPaths.NormalizeSqlScriptFileName(picker.SelectedScriptName);
+                if (WorkspaceManager.ScriptExistsInWorkspace(picker.SelectedWorkspaceId, targetName))
+                {
+                    var confirm = System.Windows.MessageBox.Show(
+                        $"Ya existe un script llamado '{targetName}' en esta zona de trabajo. ¿Deseas reemplazarlo?",
+                        "EssentiaLX-SSMS",
+                        System.Windows.MessageBoxButton.YesNo,
+                        System.Windows.MessageBoxImage.Question);
+                    if (confirm != System.Windows.MessageBoxResult.Yes) return;
+                }
+
+                string connStr = GetActiveConnectionString(objInfo.ServerKey);
+                var actionKind = mode == NativeScriptMode.Insert
+                    ? ObjectScriptActionKind.Insert
+                    : mode == NativeScriptMode.Create
+                        ? ObjectScriptActionKind.Create
+                        : ObjectScriptActionKind.AlterOrCreate;
+
+                var generator = new QuickObjectScriptGenerator();
+                string generatedSql = await Task.Run(() =>
+                    generator.GenerateAsync(connStr, objInfo.Database, objInfo.Schema, objInfo.Name, objInfo.ObjectType, actionKind, DisposalToken));
+
+                await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+
+                var savedItem = WorkspaceManager.SaveScriptToWorkspace(
+                    objInfo.ServerKey,
+                    picker.SelectedWorkspaceId,
+                    targetName,
+                    generatedSql,
+                    overwrite: true);
+
+                if (System.IO.File.Exists(savedItem.FilePath))
+                {
+                    VsShellUtilities.OpenDocument(this, savedItem.FilePath);
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Error al incluir {objInfo?.ObjectType} '{objInfo?.Schema}.{objInfo?.Name}' como {mode}.", ex);
+                System.Windows.MessageBox.Show(ex.Message, "EssentiaLX-SSMS", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+            }
+        }
+
+        public string GetActiveServerKey()
+        {
+            return _oeBridge?.GetSelectedOrFirstServerKey() ?? "default";
+        }
+
+        public string GetActiveConnectionString(string serverKey = null)
+        {
+            return _oeBridge?.TryGetServerConnectionString(serverKey)
+                ?? "Server=localhost;Database=master;Integrated Security=True;TrustServerCertificate=True;";
+        }
+
+        private void TryAttachObjectExplorer()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                var oeType = Type.GetType(
+                    "Microsoft.SqlServer.Management.UI.VSIntegration.ObjectExplorer.IObjectExplorerService, SqlWorkbench.Interfaces",
+                    throwOnError: false);
+                if (oeType != null)
+                {
+                    object oeService = GetService(oeType);
+                    _oeBridge.AttachToObjectExplorerService(oeService);
+                }
+            }
+            catch (Exception ex)
+            {
+                Logger.Error("No se pudo adjuntar al servicio de Object Explorer.", ex);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _oeBridge?.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+}
