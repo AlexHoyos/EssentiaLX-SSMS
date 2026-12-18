@@ -1,6 +1,5 @@
 using System;
 using System.IO;
-using System.Security.Cryptography;
 using System.Text;
 
 namespace EssentiaLX.Core.Storage
@@ -17,7 +16,7 @@ namespace EssentiaLX.Core.Storage
         public AppDataPaths(string customRoot = null)
         {
             RootDirectory = string.IsNullOrWhiteSpace(customRoot)
-                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "EssentiaLX-SSMS")
+                ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "EssentiaLX")
                 : customRoot;
             EnsureDirectories();
         }
@@ -29,6 +28,26 @@ namespace EssentiaLX.Core.Storage
             Directory.CreateDirectory(WorkspacesDirectory);
             Directory.CreateDirectory(WorkspaceScriptsDirectory);
             Directory.CreateDirectory(LogsDirectory);
+        }
+
+        public static string NormalizeServerKey(string serverKey)
+        {
+            if (string.IsNullOrWhiteSpace(serverKey)) return "default";
+            string trimmed = serverKey.Trim();
+            int parenIdx = trimmed.IndexOf(" (", StringComparison.Ordinal);
+            if (parenIdx > 0)
+            {
+                trimmed = trimmed.Substring(0, parenIdx).Trim();
+            }
+            return string.IsNullOrWhiteSpace(trimmed) ? "default" : trimmed;
+        }
+
+        public string GetWorkspaceFilePath(string serverKey)
+        {
+            string normalized = NormalizeServerKey(serverKey);
+            string safe = SanitizeFileName(normalized).Replace("\\", "_").Replace("/", "_").Replace(":", "_");
+            if (string.IsNullOrWhiteSpace(safe)) safe = "default";
+            return Path.Combine(WorkspacesDirectory, $"{safe}.json");
         }
 
         public string GetWorkspaceScriptsDirectory(string workspaceId)
@@ -76,21 +95,6 @@ namespace EssentiaLX.Core.Storage
                 sb.Append(Array.IndexOf(invalid, c) >= 0 ? '_' : c);
             }
             return sb.ToString().Trim();
-        }
-
-        public string GetWorkspaceFilePath(string serverKey)
-        {
-            string normalized = (serverKey ?? "default").Trim().ToUpperInvariant();
-            using (var sha = SHA256.Create())
-            {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(normalized));
-                var sb = new StringBuilder(16);
-                for (int i = 0; i < 8; i++)
-                {
-                    sb.Append(hash[i].ToString("x2"));
-                }
-                return Path.Combine(WorkspacesDirectory, $"{sb}.json");
-            }
         }
     }
 }

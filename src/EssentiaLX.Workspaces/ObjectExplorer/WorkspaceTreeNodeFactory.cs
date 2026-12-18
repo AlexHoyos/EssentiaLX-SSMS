@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Windows.Forms;
@@ -23,10 +24,23 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         public string FolderSelectedImageKey { get; set; }
         public string ObjectImageKey { get; set; }
         public string ScriptImageKey { get; set; }
+        public Color TextColor { get; set; } = Color.Empty;
+
+        public void ApplyTextStyle(TreeNode node)
+        {
+            if (node == null) return;
+            if (TextColor != Color.Empty)
+            {
+                node.ForeColor = TextColor;
+            }
+            node.BackColor = Color.Empty;
+        }
 
         public void ApplyFolderIcon(TreeNode node)
         {
             if (node == null) return;
+            ApplyTextStyle(node);
+
             if (!string.IsNullOrEmpty(FolderImageKey))
             {
                 node.ImageKey = FolderImageKey;
@@ -46,11 +60,20 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         public void ApplyItemIcon(TreeNode node, WorkspaceItemType itemType)
         {
             if (node == null) return;
+            ApplyTextStyle(node);
+
             string key = itemType == WorkspaceItemType.SqlScript ? ScriptImageKey : ObjectImageKey;
             if (!string.IsNullOrEmpty(key))
             {
                 node.ImageKey = key;
                 node.SelectedImageKey = key;
+            }
+            else if (FolderImageIndex >= 0)
+            {
+                node.ImageIndex = FolderImageIndex;
+                node.SelectedImageIndex = FolderSelectedImageIndex >= 0
+                    ? FolderSelectedImageIndex
+                    : FolderImageIndex;
             }
         }
     }
@@ -66,10 +89,19 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 Tag = new WorkspaceNodeTag { Kind = "Root", ServerKey = store.ServerKey }
             };
             icons?.ApplyFolderIcon(root);
+            PopulateRootChildren(root, store, icons);
+            return root;
+        }
 
+        public static void PopulateRootChildren(TreeNode root, ServerWorkspaceStore store, WorkspaceTreeIcons icons = null)
+        {
+            if (root == null || store == null) return;
+            root.Tag = new WorkspaceNodeTag { Kind = "Root", ServerKey = store.ServerKey };
+            icons?.ApplyFolderIcon(root);
+
+            root.Nodes.Clear();
             PopulateFolders(root, store, parentFolderId: null, icons);
             PopulateWorkspaces(root, store, folderId: null, icons);
-            return root;
         }
 
         private static void PopulateFolders(TreeNode parent, ServerWorkspaceStore store, string parentFolderId, WorkspaceTreeIcons icons)
@@ -117,10 +149,11 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     };
                     icons?.ApplyItemIcon(itemNode, item.ItemType);
 
-                    // Placeholder para expansión bajo demanda delegada al nodo nativo por URN.
                     if (item.ItemType == WorkspaceItemType.DatabaseObject)
                     {
-                        itemNode.Nodes.Add(new TreeNode("Cargando..."));
+                        var loadingNode = new TreeNode("Cargando...");
+                        icons?.ApplyTextStyle(loadingNode);
+                        itemNode.Nodes.Add(loadingNode);
                     }
 
                     wsNode.Nodes.Add(itemNode);

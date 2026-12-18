@@ -27,6 +27,8 @@ namespace EssentiaLX.Workspaces.Services
             _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         }
 
+        public string WorkspacesDirectory => _repository.Paths.WorkspacesDirectory;
+
         public ServerWorkspaceStore GetStore(string serverKey)
         {
             string key = NormalizeKey(serverKey);
@@ -258,6 +260,6 @@ namespace EssentiaLX.Workspaces.Services
             });
         }
 
-        private static string NormalizeKey(string serverKey) => (serverKey ?? "default").Trim();
+        private static string NormalizeKey(string serverKey) => AppDataPaths.NormalizeServerKey(serverKey);
     }
 }
