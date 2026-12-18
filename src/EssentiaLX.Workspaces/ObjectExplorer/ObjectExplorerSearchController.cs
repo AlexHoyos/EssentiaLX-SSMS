@@ -55,6 +55,69 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
 
+        private const int WM_WINDOWPOSCHANGING = 0x0046;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
+        private const uint SWP_NOZORDER = 0x0004;
+        private const uint SWP_NOACTIVATE = 0x0010;
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WINDOWPOS
+        {
+            public IntPtr hwnd;
+            public IntPtr hwndInsertAfter;
+            public int x;
+            public int y;
+            public int cx;
+            public int cy;
+            public uint flags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetParent(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SetParent(IntPtr hWndChild, IntPtr hWndNewParent);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        private static extern int MapWindowPoints(IntPtr hWndFrom, IntPtr hWndTo, ref RECT lpPoints, uint cPoints);
+
+        [DllImport("user32.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
+
+        private sealed class TreeHostSubclass : NativeWindow
+        {
+            private readonly ObjectExplorerSearchController _owner;
+
+            public TreeHostSubclass(ObjectExplorerSearchController owner)
+            {
+                _owner = owner;
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_WINDOWPOSCHANGING)
+                {
+                    _owner.HandleTreeWindowPosChanging(ref m);
+                }
+                base.WndProc(ref m);
+            }
+        }
+
         private readonly TreeView _tree;
         private readonly FileLogger _logger;
         private readonly Func<string> _getActiveServerKey;
@@ -80,8 +143,15 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private System.Windows.Forms.Timer _debounceTimer;
         private CancellationTokenSource _searchCts;
         private bool _attached;
+        private bool _hostedInNativeParent;
         private bool _hostedInsideTree;
         private bool _isAdjustingLayout;
+        private IntPtr _nativeParentHwnd = IntPtr.Zero;
+        private TreeHostSubclass _treeSubclass;
+        private int _expectedTreeLeft = int.MinValue;
+        private int _expectedTreeTop = int.MinValue;
+        private int _expectedTreeWidth = int.MinValue;
+        private int _expectedTreeHeight = int.MinValue;
 
         public ObjectExplorerSearchController(
             TreeView tree,
@@ -114,13 +184,14 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             try
             {
                 _hostedInsideTree = _tree.Parent == null;
+                _hostedInNativeParent = false;
                 Control host = _hostedInsideTree ? (Control)_tree : _tree.Parent;
 
                 _toolTip = new ToolTip();
 
                 _searchBarPanel = new Panel
                 {
-                    Dock = DockStyle.Top,
+                    Dock = DockStyle.None,
                     Height = 38,
                     Padding = new Padding(6, 6, 6, 7),
                     Visible = true
@@ -132,6 +203,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     Text = "✕",
                     Dock = DockStyle.Right,
                     Width = 26,
+                    Height = 26,
                     FlatStyle = FlatStyle.Flat,
                     TabStop = false,
                     Cursor = Cursors.Hand
@@ -143,7 +215,9 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _searchTextBox = new TextBox
                 {
                     Dock = DockStyle.Fill,
-                    BorderStyle = BorderStyle.FixedSingle
+                    BorderStyle = BorderStyle.FixedSingle,
+                    Font = new Font("Segoe UI", 9f, FontStyle.Regular),
+                    Height = 26
                 };
                 _searchTextBox.HandleCreated += (_, __) =>
                 {
@@ -193,29 +267,52 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _resultsPanel.Controls.Add(_resultsTree);
                 _resultsPanel.Controls.Add(_statusLabel);
 
-                host.Controls.Add(_searchBarPanel);
-                host.Controls.Add(_resultsPanel);
-
-                if (_hostedInsideTree)
+                if (_hostedInsideTree && _tree.IsHandleCreated)
                 {
-                    _searchBarPanel.Dock = DockStyle.None;
-                    _searchBarPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
-                    _searchBarPanel.BringToFront();
-                    _resultsPanel.BringToFront();
+                    _nativeParentHwnd = GetParent(_tree.Handle);
+                }
+
+                if (_hostedInsideTree && _nativeParentHwnd != IntPtr.Zero)
+                {
+                    // Alojamos la barra y el panel de resultados como hermanos Win32 de _tree dentro del contenedor nativo del ToolWindowPane
+                    // y desplazamos _tree hacia abajo mediante WM_WINDOWPOSCHANGING para que la barra sea un bloque real sin cubrir elementos.
+                    _hostedInNativeParent = true;
+                    _hostedInsideTree = false;
+
+                    _searchBarPanel.CreateControl();
+                    _resultsPanel.CreateControl();
+                    SetParent(_searchBarPanel.Handle, _nativeParentHwnd);
+                    SetParent(_resultsPanel.Handle, _nativeParentHwnd);
+
+                    _treeSubclass = new TreeHostSubclass(this);
+                    _treeSubclass.AssignHandle(_tree.Handle);
                 }
                 else
                 {
-                    int treeIdx = host.Controls.GetChildIndex(_tree, false);
-                    if (treeIdx >= 0 && _tree.Dock == DockStyle.Fill)
+                    host.Controls.Add(_searchBarPanel);
+                    host.Controls.Add(_resultsPanel);
+
+                    if (_hostedInsideTree)
                     {
-                        host.Controls.SetChildIndex(_searchBarPanel, Math.Min(host.Controls.Count - 1, treeIdx + 1));
+                        _searchBarPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+                        _searchBarPanel.BringToFront();
+                        _resultsPanel.BringToFront();
                     }
                     else
                     {
-                        _searchBarPanel.BringToFront();
+                        _searchBarPanel.Dock = DockStyle.Top;
+                        int treeIdx = host.Controls.GetChildIndex(_tree, false);
+                        if (treeIdx >= 0 && _tree.Dock == DockStyle.Fill)
+                        {
+                            host.Controls.SetChildIndex(_searchBarPanel, Math.Min(host.Controls.Count - 1, treeIdx + 1));
+                        }
+                        else
+                        {
+                            _searchBarPanel.BringToFront();
+                        }
+                        _resultsPanel.BringToFront();
+                        host.Layout += OnHostLayout;
                     }
-                    _resultsPanel.BringToFront();
-                    host.Layout += OnHostLayout;
                 }
 
                 _tree.Resize += OnTreeLayoutChanged;
@@ -227,16 +324,16 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _attached = true;
                 ApplyTheme();
 
-                if (host.IsHandleCreated)
+                if (_tree.IsHandleCreated)
                 {
-                    host.BeginInvoke(new Action(EnsureSearchBarVisible));
+                    _tree.BeginInvoke(new Action(EnsureSearchBarVisible));
                 }
                 else
                 {
                     EnsureSearchBarVisible();
                 }
 
-                _logger?.Info($"Barra de búsqueda adjuntada en la parte superior de {host.GetType().Name} (HostedInsideTree={_hostedInsideTree}).");
+                _logger?.Info($"Barra de búsqueda adjuntada en bloque superior (NativeParent={_hostedInNativeParent}, InsideTree={_hostedInsideTree}).");
             }
             catch (Exception ex)
             {
@@ -313,6 +410,64 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             return Math.Max(38, tbHeight + 14);
         }
 
+        private void HandleTreeWindowPosChanging(ref Message m)
+        {
+            if (!_hostedInNativeParent || _isAdjustingLayout || _nativeParentHwnd == IntPtr.Zero) return;
+
+            var wp = Marshal.PtrToStructure<WINDOWPOS>(m.LParam);
+            bool noMove = (wp.flags & SWP_NOMOVE) != 0;
+            bool noSize = (wp.flags & SWP_NOSIZE) != 0;
+            if (noMove && noSize) return;
+
+            if (!noMove && !noSize &&
+                wp.x == _expectedTreeLeft &&
+                wp.y == _expectedTreeTop &&
+                wp.cx == _expectedTreeWidth &&
+                wp.cy == _expectedTreeHeight)
+            {
+                return;
+            }
+
+            int barHeight = GetPreferredSearchBarHeight();
+            int baseLeft = noMove ? (_expectedTreeLeft == int.MinValue ? 0 : _expectedTreeLeft) : wp.x;
+            int baseTop = noMove ? (_expectedTreeTop == int.MinValue ? 0 : Math.Max(0, _expectedTreeTop - barHeight)) : wp.y;
+            int baseWidth = noSize ? (_expectedTreeWidth == int.MinValue ? _tree.Width : _expectedTreeWidth) : wp.cx;
+            int baseHeight = noSize ? (_expectedTreeHeight == int.MinValue ? _tree.Height : _expectedTreeHeight + barHeight) : wp.cy;
+
+            if (baseWidth <= 20 || baseHeight <= barHeight + 20) return;
+
+            int newTreeTop = baseTop + barHeight;
+            int newTreeHeight = baseHeight - barHeight;
+
+            _expectedTreeLeft = baseLeft;
+            _expectedTreeTop = newTreeTop;
+            _expectedTreeWidth = baseWidth;
+            _expectedTreeHeight = newTreeHeight;
+
+            wp.x = baseLeft;
+            wp.y = newTreeTop;
+            wp.cx = baseWidth;
+            wp.cy = newTreeHeight;
+            wp.flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
+            Marshal.StructureToPtr(wp, m.LParam, false);
+
+            PositionNativeSiblingPanels(baseLeft, baseTop, baseWidth, barHeight, newTreeHeight);
+        }
+
+        private void PositionNativeSiblingPanels(int left, int top, int width, int barHeight, int treeHeight)
+        {
+            if (_searchBarPanel != null && !_searchBarPanel.IsDisposed && _searchBarPanel.IsHandleCreated)
+            {
+                SetWindowPos(_searchBarPanel.Handle, IntPtr.Zero, left, top, width, barHeight, SWP_NOACTIVATE);
+                _searchBarPanel.Visible = true;
+            }
+
+            if (_resultsPanel != null && !_resultsPanel.IsDisposed && _resultsPanel.IsHandleCreated)
+            {
+                SetWindowPos(_resultsPanel.Handle, IntPtr.Zero, left, top + barHeight, width, Math.Max(40, treeHeight), SWP_NOACTIVATE);
+            }
+        }
+
         private void EnsureSearchBarVisible()
         {
             if (!_attached || _isAdjustingLayout || _tree == null || _tree.IsDisposed || _searchBarPanel == null || _searchBarPanel.IsDisposed)
@@ -324,6 +479,34 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             try
             {
                 int barHeight = GetPreferredSearchBarHeight();
+
+                if (_hostedInNativeParent && _nativeParentHwnd != IntPtr.Zero && _tree.IsHandleCreated)
+                {
+                    if (GetWindowRect(_tree.Handle, out RECT rc))
+                    {
+                        MapWindowPoints(IntPtr.Zero, _nativeParentHwnd, ref rc, 2);
+                        int curW = rc.Right - rc.Left;
+                        int curH = rc.Bottom - rc.Top;
+
+                        bool alreadyShifted = rc.Left == _expectedTreeLeft && rc.Top == _expectedTreeTop && curW == _expectedTreeWidth && curH == _expectedTreeHeight;
+                        if (!alreadyShifted && curW > 20 && curH > barHeight + 20)
+                        {
+                            int baseLeft = rc.Left;
+                            int baseTop = rc.Top;
+                            int newTreeTop = baseTop + barHeight;
+                            int newTreeHeight = curH - barHeight;
+
+                            _expectedTreeLeft = baseLeft;
+                            _expectedTreeTop = newTreeTop;
+                            _expectedTreeWidth = curW;
+                            _expectedTreeHeight = newTreeHeight;
+
+                            PositionNativeSiblingPanels(baseLeft, baseTop, curW, barHeight, newTreeHeight);
+                            SetWindowPos(_tree.Handle, IntPtr.Zero, baseLeft, newTreeTop, curW, newTreeHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+                        }
+                    }
+                    return;
+                }
 
                 if (_hostedInsideTree)
                 {
@@ -373,9 +556,18 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private void SyncResultsPanelBounds()
         {
             if (_resultsPanel == null || _tree == null || _tree.IsDisposed) return;
+            if (_hostedInNativeParent)
+            {
+                if (_expectedTreeWidth > 0 && _expectedTreeHeight > 0 && _resultsPanel.IsHandleCreated)
+                {
+                    SetWindowPos(_resultsPanel.Handle, IntPtr.Zero, _expectedTreeLeft, _expectedTreeTop, _expectedTreeWidth, _expectedTreeHeight, SWP_NOACTIVATE);
+                }
+                return;
+            }
+
             if (_hostedInsideTree)
             {
-                int barHeight = _searchBarPanel?.Height ?? 28;
+                int barHeight = _searchBarPanel?.Height ?? GetPreferredSearchBarHeight();
                 int w = Math.Max(80, _tree.ClientSize.Width);
                 int h = Math.Max(40, _tree.ClientSize.Height - barHeight);
                 _resultsPanel.SetBounds(0, barHeight, w, h);
@@ -895,6 +1087,11 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         public void Dispose()
         {
             CancelPendingServerSearch();
+            if (_treeSubclass != null)
+            {
+                _treeSubclass.ReleaseHandle();
+                _treeSubclass = null;
+            }
             if (_debounceTimer != null)
             {
                 _debounceTimer.Stop();
@@ -905,12 +1102,17 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             _toolTip?.Dispose();
             if (_tree != null)
             {
-                if (!_hostedInsideTree && _tree.Parent != null && !_tree.Parent.IsDisposed)
+                if (!_hostedInsideTree && !_hostedInNativeParent && _tree.Parent != null && !_tree.Parent.IsDisposed)
                 {
                     _tree.Parent.Layout -= OnHostLayout;
                 }
                 _tree.Resize -= OnTreeLayoutChanged;
                 _tree.LocationChanged -= OnTreeLayoutChanged;
+            }
+            if (_hostedInNativeParent)
+            {
+                _searchBarPanel?.Dispose();
+                _resultsPanel?.Dispose();
             }
         }
     }
