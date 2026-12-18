@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -179,6 +181,21 @@ namespace EssentiaLX.Vsix
                             objInfo.ObjectType,
                             objInfo.Urn);
                     }
+                },
+                onSearchServerObjects: async (serverKey, searchTerm, ct) =>
+                {
+                    string connStr = GetActiveConnectionString(serverKey);
+                    var metadata = new DatabaseMetadataService();
+                    var found = await metadata.SearchObjectsAsync(connStr, searchTerm, databaseFilter: null, maxResults: 200, ct: ct);
+                    return (IReadOnlyList<NativeDatabaseObjectInfo>)found.Select(o => new NativeDatabaseObjectInfo
+                    {
+                        ServerKey = serverKey,
+                        Database = o.Database,
+                        Schema = o.Schema,
+                        Name = o.Name,
+                        ObjectType = o.ObjectType,
+                        Urn = $"Server[@Name='{serverKey}']/Database[@Name='{o.Database}']/{o.ObjectType}[@Name='{o.Name}' and @Schema='{o.Schema}']"
+                    }).ToList();
                 });
 
             TryAttachObjectExplorer();
@@ -260,8 +277,27 @@ namespace EssentiaLX.Vsix
         private void TryAttachObjectExplorer()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            if (TryAttachObjectExplorerOnce()) return;
+
+            // Si Object Explorer aún no terminó de inicializar su TreeView al arranque de SSMS, reintentamos unos segundos en segundo plano.
+            _ = JoinableTaskFactory.RunAsync(async () =>
+            {
+                for (int attempt = 0; attempt < 15 && !_oeBridge.IsAttached && !DisposalToken.IsCancellationRequested; attempt++)
+                {
+                    await Task.Delay(1500, DisposalToken);
+                    await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+                    if (TryAttachObjectExplorerOnce()) break;
+                }
+            });
+        }
+
+        private bool TryAttachObjectExplorerOnce()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
             try
             {
+                if (_oeBridge.IsAttached) return true;
+
                 var oeType = Type.GetType(
                     "Microsoft.SqlServer.Management.UI.VSIntegration.ObjectExplorer.IObjectExplorerService, SqlWorkbench.Interfaces",
                     throwOnError: false);
@@ -269,12 +305,14 @@ namespace EssentiaLX.Vsix
                 {
                     object oeService = GetService(oeType);
                     _oeBridge.AttachToObjectExplorerService(oeService);
+                    return _oeBridge.IsAttached;
                 }
             }
             catch (Exception ex)
             {
                 Logger.Error("No se pudo adjuntar al servicio de Object Explorer.", ex);
             }
+            return false;
         }
 
         protected override void Dispose(bool disposing)

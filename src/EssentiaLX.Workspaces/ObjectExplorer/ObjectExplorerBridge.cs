@@ -6,6 +6,8 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Reflection;
 using System.Text.RegularExpressions;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 using EssentiaLX.Core.Storage;
 using EssentiaLX.Workspaces.Services;
@@ -73,9 +75,12 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private readonly Action<string, string, string, string> _onRequestRenameScript;
         private readonly Action<NativeDatabaseObjectInfo, NativeScriptMode> _onRequestIncludeObjectAsScript;
         private readonly Action<NativeDatabaseObjectInfo> _onRequestAddNativeObjectReference;
+        private readonly Func<string, string, CancellationToken, Task<IReadOnlyList<NativeDatabaseObjectInfo>>> _onSearchServerObjects;
         private readonly HashSet<ContextMenuStrip> _hookedContextMenus = new HashSet<ContextMenuStrip>();
+        private object _objectExplorerService;
         private TreeView _objectExplorerTree;
         private TreeNode _lastRightClickedNativeNode;
+        private ObjectExplorerSearchController _searchController;
         private bool _isRefreshing;
 
         public ObjectExplorerBridge(
@@ -87,7 +92,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             Action<string, string, string> onRequestRenameWorkspace = null,
             Action<string, string, string, string> onRequestRenameScript = null,
             Action<NativeDatabaseObjectInfo, NativeScriptMode> onRequestIncludeObjectAsScript = null,
-            Action<NativeDatabaseObjectInfo> onRequestAddNativeObjectReference = null)
+            Action<NativeDatabaseObjectInfo> onRequestAddNativeObjectReference = null,
+            Func<string, string, CancellationToken, Task<IReadOnlyList<NativeDatabaseObjectInfo>>> onSearchServerObjects = null)
         {
             _workspaceManager = workspaceManager;
             _logger = logger;
@@ -98,18 +104,29 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             _onRequestRenameScript = onRequestRenameScript;
             _onRequestIncludeObjectAsScript = onRequestIncludeObjectAsScript;
             _onRequestAddNativeObjectReference = onRequestAddNativeObjectReference;
+            _onSearchServerObjects = onSearchServerObjects;
             _workspaceManager.WorkspacesChanged += OnWorkspacesChanged;
         }
 
+        public bool IsAttached => _objectExplorerTree != null && !_objectExplorerTree.IsDisposed;
+
         public void AttachToObjectExplorerService(object objectExplorerService)
         {
-            if (objectExplorerService == null) return;
+            if (objectExplorerService == null || IsAttached) return;
             try
             {
+                _objectExplorerService = objectExplorerService;
+
                 // Obtiene el TreeView interno del Object Explorer de SSMS de forma defensiva vía reflexión.
                 var treeProp = objectExplorerService.GetType().GetProperty("Tree", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
                 _objectExplorerTree = treeProp?.GetValue(objectExplorerService) as TreeView;
-                if (_objectExplorerTree == null) return;
+                if (_objectExplorerTree == null)
+                {
+                    _logger.Info($"ObjectExplorerService ({objectExplorerService.GetType().Name}) aún no expone TreeView.");
+                    return;
+                }
+
+                _logger.Info($"ObjectExplorerBridge enlazado a {_objectExplorerTree.GetType().Name} (Parent={_objectExplorerTree.Parent?.GetType().Name ?? "<null>"}).");
 
                 _objectExplorerTree.AfterExpand += OnTreeAfterExpand;
                 _objectExplorerTree.NodeMouseDoubleClick += OnNodeDoubleClick;
@@ -118,6 +135,18 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _objectExplorerTree.BackColorChanged += OnTreeColorsChanged;
                 _objectExplorerTree.ForeColorChanged += OnTreeColorsChanged;
                 AttachNativeContextMenuHook(_objectExplorerTree.ContextMenuStrip);
+
+                _searchController = new ObjectExplorerSearchController(
+                    _objectExplorerTree,
+                    _logger,
+                    GetSelectedOrFirstServerKey,
+                    TryResolveNativeDatabaseObject,
+                    _onSearchServerObjects,
+                    LocateNativeObjectInTree,
+                    _onOpenSqlScript,
+                    _onRequestIncludeObjectAsScript,
+                    _onRequestAddNativeObjectReference);
+                _searchController.Attach();
 
                 InjectWorkspacesIntoAllServerNodes();
             }
@@ -664,8 +693,105 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
         private void OnTreeColorsChanged(object sender, EventArgs e)
         {
+            _searchController?.ApplyTheme();
             if (_isRefreshing) return;
             InjectWorkspacesIntoAllServerNodes();
+        }
+
+        private void LocateNativeObjectInTree(NativeDatabaseObjectInfo obj)
+        {
+            if (obj == null || _objectExplorerTree == null || _objectExplorerTree.IsDisposed) return;
+
+            try
+            {
+                // 1. Intentar localizar mediante IObjectExplorerService.FindNode(urn) si está disponible.
+                if (_objectExplorerService != null && !string.IsNullOrWhiteSpace(obj.Urn))
+                {
+                    var findMethod = _objectExplorerService.GetType().GetMethod("FindNode", new[] { typeof(string) });
+                    object found = findMethod?.Invoke(_objectExplorerService, new object[] { obj.Urn });
+                    if (found is TreeNode directNode)
+                    {
+                        SelectAndFocusNode(directNode);
+                        return;
+                    }
+                }
+
+                // 2. Respaldo: navegar y expandir Server -> Bases de datos -> DB -> carpeta de tipo -> objeto.
+                TreeNode serverNode = FindServerNode(obj.ServerKey);
+                if (serverNode == null) return;
+                if (!serverNode.IsExpanded) serverNode.Expand();
+
+                TreeNode dbsFolder = FindChildByNames(serverNode, "Databases", "Bases de datos");
+                if (dbsFolder == null) return;
+                if (!dbsFolder.IsExpanded) dbsFolder.Expand();
+
+                TreeNode dbNode = FindChildByNames(dbsFolder, obj.Database);
+                if (dbNode == null)
+                {
+                    SelectAndFocusNode(dbsFolder);
+                    return;
+                }
+                if (!dbNode.IsExpanded) dbNode.Expand();
+
+                TreeNode typeFolder = FindObjectTypeFolder(dbNode, obj.ObjectType);
+                if (typeFolder == null)
+                {
+                    SelectAndFocusNode(dbNode);
+                    return;
+                }
+                if (!typeFolder.IsExpanded) typeFolder.Expand();
+
+                string expectedFull = $"{obj.Schema}.{obj.Name}";
+                TreeNode targetObjNode = FindChildByNames(typeFolder, expectedFull, obj.Name);
+                SelectAndFocusNode(targetObjNode ?? typeFolder);
+            }
+            catch (Exception ex)
+            {
+                _logger?.Error($"No se pudo ubicar el objeto '{obj.Schema}.{obj.Name}' en Object Explorer.", ex);
+            }
+        }
+
+        private void SelectAndFocusNode(TreeNode node)
+        {
+            if (node == null || _objectExplorerTree == null || _objectExplorerTree.IsDisposed) return;
+            EnsureAncestorsExpanded(node);
+            _objectExplorerTree.SelectedNode = node;
+            node.EnsureVisible();
+            _objectExplorerTree.Focus();
+        }
+
+        private static TreeNode FindChildByNames(TreeNode parent, params string[] names)
+        {
+            if (parent == null || names == null) return null;
+            foreach (TreeNode child in parent.Nodes)
+            {
+                foreach (string name in names)
+                {
+                    if (!string.IsNullOrWhiteSpace(name) &&
+                        string.Equals(child.Text?.Trim(), name.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        return child;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static TreeNode FindObjectTypeFolder(TreeNode dbNode, string objectType)
+        {
+            string lower = (objectType ?? string.Empty).ToLowerInvariant();
+            if (lower == "table") return FindChildByNames(dbNode, "Tables", "Tablas");
+            if (lower == "view") return FindChildByNames(dbNode, "Views", "Vistas");
+
+            TreeNode prog = FindChildByNames(dbNode, "Programmability", "Programación");
+            if (prog != null)
+            {
+                if (!prog.IsExpanded) prog.Expand();
+                if (lower == "storedprocedure") return FindChildByNames(prog, "Stored Procedures", "Procedimientos almacenados");
+                if (lower == "function") return FindChildByNames(prog, "Functions", "Funciones");
+                if (lower == "trigger") return FindChildByNames(prog, "Database Triggers", "Desencadenadores de base de datos");
+            }
+            return null;
         }
 
         private void OnNodeDoubleClick(object sender, TreeNodeMouseClickEventArgs e)
@@ -999,6 +1125,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         public void Dispose()
         {
             _workspaceManager.WorkspacesChanged -= OnWorkspacesChanged;
+            _searchController?.Dispose();
             foreach (var menu in _hookedContextMenus)
             {
                 if (menu != null && !menu.IsDisposed)
