@@ -811,6 +811,12 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             return null;
         }
 
+        private void OnTreeColorsChanged(object sender, EventArgs e)
+        {
+            if (_isRefreshing) return;
+            InjectWorkspacesIntoAllServerNodes();
+        }
+
         private void OnNodeDoubleClick(object sender, TreeNodeMouseClickEventArgs e)
         {
             if (e.Node?.Tag is WorkspaceNodeTag tag && tag.Kind == "SqlScript" && tag.Item != null)
