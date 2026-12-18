@@ -196,10 +196,73 @@ namespace EssentiaLX.Vsix
                         ObjectType = o.ObjectType,
                         Urn = $"Server[@Name='{serverKey}']/Database[@Name='{o.Database}']/{o.ObjectType}[@Name='{o.Name}' and @Schema='{o.Schema}']"
                     }).ToList();
+                },
+                onRequestGenerateScripts: (serverKey, databaseName) =>
+                {
+                    ThreadHelper.ThrowIfNotOnUIThread();
+                    string connStr = GetActiveConnectionString(serverKey);
+                    var window = new GenerateScriptsWindow(
+                        TemplateRepository,
+                        SettingsRepository,
+                        Logger,
+                        connStr,
+                        databaseName);
+                    window.ShowDialog();
+                },
+                onRequestGenerateObjectScriptOnly: (objInfo, mode) =>
+                {
+                    _ = JoinableTaskFactory.RunAsync(async () =>
+                    {
+                        await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+                        await HandleGenerateObjectScriptOnlyAsync(objInfo, mode);
+                    });
                 });
 
             TryAttachObjectExplorer();
             Logger.Info("EssentiaLX-SSMS inicializado correctamente.");
+        }
+
+        private static (ObjectScriptActionKind Kind, string Suffix) MapScriptMode(NativeScriptMode mode)
+        {
+            switch (mode)
+            {
+                case NativeScriptMode.Insert: return (ObjectScriptActionKind.Insert, "INSERT");
+                case NativeScriptMode.Update: return (ObjectScriptActionKind.Update, "UPDATE");
+                case NativeScriptMode.Create: return (ObjectScriptActionKind.Create, "CREATE");
+                case NativeScriptMode.AlterOrCreate: return (ObjectScriptActionKind.AlterOrCreate, "ALTER_OR_CREATE");
+                case NativeScriptMode.Drop: return (ObjectScriptActionKind.Drop, "DROP");
+                case NativeScriptMode.DropAndCreate: return (ObjectScriptActionKind.DropAndCreate, "DROP_AND_CREATE");
+                default: return (ObjectScriptActionKind.Create, "CREATE");
+            }
+        }
+
+        private async Task HandleGenerateObjectScriptOnlyAsync(NativeDatabaseObjectInfo objInfo, NativeScriptMode mode)
+        {
+            await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+            try
+            {
+                var (actionKind, suffix) = MapScriptMode(mode);
+                string connStr = GetActiveConnectionString(objInfo.ServerKey);
+
+                var generator = new QuickObjectScriptGenerator();
+                string generatedSql = await Task.Run(() =>
+                    generator.GenerateAsync(connStr, objInfo.Database, objInfo.Schema, objInfo.Name, objInfo.ObjectType, actionKind, DisposalToken));
+
+                await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
+
+                string tempDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "EssentiaLX_Scripts");
+                System.IO.Directory.CreateDirectory(tempDir);
+                string fileName = AppDataPaths.NormalizeSqlScriptFileName($"{objInfo.Schema}.{objInfo.Name}_{suffix}.sql");
+                string tempPath = System.IO.Path.Combine(tempDir, fileName);
+                System.IO.File.WriteAllText(tempPath, generatedSql, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: true));
+
+                VsShellUtilities.OpenDocument(this, tempPath);
+            }
+            catch (Exception ex)
+            {
+                Logger.Error($"Error al generar script {mode} de '{objInfo?.Schema}.{objInfo?.Name}'.", ex);
+                System.Windows.MessageBox.Show(ex.Message, "EssentiaLX-SSMS", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+            }
         }
 
         private async Task HandleIncludeObjectAsScriptAsync(NativeDatabaseObjectInfo objInfo, NativeScriptMode mode)
@@ -207,11 +270,7 @@ namespace EssentiaLX.Vsix
             await JoinableTaskFactory.SwitchToMainThreadAsync(DisposalToken);
             try
             {
-                string suffix = mode == NativeScriptMode.Insert
-                    ? "INSERT"
-                    : mode == NativeScriptMode.Create
-                        ? "CREATE"
-                        : "ALTER_OR_CREATE";
+                var (actionKind, suffix) = MapScriptMode(mode);
                 string defaultName = $"{objInfo.Schema}.{objInfo.Name}_{suffix}.sql";
 
                 var picker = new WorkspacePickerDialog(WorkspaceManager, objInfo.ServerKey, defaultName);
@@ -232,11 +291,6 @@ namespace EssentiaLX.Vsix
                 }
 
                 string connStr = GetActiveConnectionString(objInfo.ServerKey);
-                var actionKind = mode == NativeScriptMode.Insert
-                    ? ObjectScriptActionKind.Insert
-                    : mode == NativeScriptMode.Create
-                        ? ObjectScriptActionKind.Create
-                        : ObjectScriptActionKind.AlterOrCreate;
 
                 var generator = new QuickObjectScriptGenerator();
                 string generatedSql = await Task.Run(() =>

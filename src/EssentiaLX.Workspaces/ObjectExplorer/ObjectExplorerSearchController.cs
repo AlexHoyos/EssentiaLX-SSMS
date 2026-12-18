@@ -13,6 +13,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
     public sealed class ObjectExplorerSearchItem
     {
         public string DisplayText { get; set; }
+        public string Category { get; set; }
         public string DedupKey { get; set; }
         public TreeNode TreeNode { get; set; }
         public NativeDatabaseObjectInfo DatabaseObject { get; set; }
@@ -23,12 +24,33 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
     /// <summary>
     /// Barra de búsqueda integrada en la parte superior del Object Explorer de SSMS.
-    /// Filtra instantáneamente los nodos ya cargados/desglosados en el árbol (incluyendo Zonas de trabajo)
-    /// y consulta de forma asíncrona objetos en el servidor aunque aún no hayan sido desglosados.
+    /// Filtra instantáneamente los nodos ya cargados/desglosados y consulta objetos del servidor
+    /// (aunque aún no hayan sido desglosados), agrupando los resultados por categoría.
     /// </summary>
     internal sealed class ObjectExplorerSearchController : IDisposable
     {
         private const int EM_SETCUEBANNER = 0x1501;
+
+        private const string CatTables = "Tablas";
+        private const string CatStoredProcedures = "Procedimientos almacenados";
+        private const string CatFunctions = "Funciones";
+        private const string CatDataTypes = "Tipos de datos";
+        private const string CatViews = "Vistas";
+        private const string CatTriggers = "Triggers";
+        private const string CatWorkspaces = "Zonas de trabajo y Scripts";
+        private const string CatOther = "Otros";
+
+        private static readonly string[] CategoryOrder =
+        {
+            CatTables,
+            CatStoredProcedures,
+            CatFunctions,
+            CatDataTypes,
+            CatViews,
+            CatTriggers,
+            CatWorkspaces,
+            CatOther
+        };
 
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
@@ -41,14 +63,19 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private readonly Action<NativeDatabaseObjectInfo> _locateNativeObject;
         private readonly Action<string> _openSqlScript;
         private readonly Action<NativeDatabaseObjectInfo, NativeScriptMode> _includeObjectAsScript;
+        private readonly Action<NativeDatabaseObjectInfo, NativeScriptMode> _generateObjectScriptOnly;
         private readonly Action<NativeDatabaseObjectInfo> _addNativeObjectReference;
 
         private Panel _searchBarPanel;
         private TextBox _searchTextBox;
         private Button _clearButton;
+        private ToolTip _toolTip;
         private Panel _resultsPanel;
         private Label _statusLabel;
-        private ListBox _resultsList;
+        private TreeView _resultsTree;
+        private Font _categoryFont;
+        private Color _categoryTextColor = Color.CornflowerBlue;
+        private Color _itemTextColor = Color.White;
         private System.Windows.Forms.Timer _debounceTimer;
         private CancellationTokenSource _searchCts;
         private bool _attached;
@@ -64,6 +91,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             Action<NativeDatabaseObjectInfo> locateNativeObject,
             Action<string> openSqlScript,
             Action<NativeDatabaseObjectInfo, NativeScriptMode> includeObjectAsScript,
+            Action<NativeDatabaseObjectInfo, NativeScriptMode> generateObjectScriptOnly,
             Action<NativeDatabaseObjectInfo> addNativeObjectReference)
         {
             _tree = tree;
@@ -74,6 +102,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             _locateNativeObject = locateNativeObject;
             _openSqlScript = openSqlScript;
             _includeObjectAsScript = includeObjectAsScript;
+            _generateObjectScriptOnly = generateObjectScriptOnly;
             _addNativeObjectReference = addNativeObjectReference;
         }
 
@@ -83,15 +112,14 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             try
             {
-                // En SSMS, ObjectExplorerControl hereda directamente de TreeView y su Parent WinForms es null
-                // porque el ToolWindowPane aloja su HWND directamente. En ese caso alojamos la barra dentro de _tree.Controls
-                // acoplada en la parte inferior para que sea siempre visible sin tapar los nodos superiores.
                 _hostedInsideTree = _tree.Parent == null;
                 Control host = _hostedInsideTree ? (Control)_tree : _tree.Parent;
 
+                _toolTip = new ToolTip();
+
                 _searchBarPanel = new Panel
                 {
-                    Dock = _hostedInsideTree ? DockStyle.Bottom : DockStyle.Top,
+                    Dock = DockStyle.Top,
                     Height = 28,
                     Padding = new Padding(4, 3, 4, 3),
                     Visible = true
@@ -108,6 +136,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 };
                 _clearButton.FlatAppearance.BorderSize = 0;
                 _clearButton.Click += (_, __) => ClearSearch(focusTree: true);
+                _toolTip.SetToolTip(_clearButton, "Limpiar búsqueda (Esc)");
 
                 _searchTextBox = new TextBox
                 {
@@ -118,7 +147,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 {
                     try
                     {
-                        SendMessage(_searchTextBox.Handle, EM_SETCUEBANNER, (IntPtr)1, "Buscar objetos en el servidor...");
+                        SendMessage(_searchTextBox.Handle, EM_SETCUEBANNER, (IntPtr)1, "Buscar tablas, SPs, funciones, tipos...");
                     }
                     catch
                     {
@@ -145,17 +174,21 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     Padding = new Padding(6, 0, 4, 0)
                 };
 
-                _resultsList = new ListBox
+                _resultsTree = new TreeView
                 {
                     Dock = DockStyle.Fill,
                     BorderStyle = BorderStyle.None,
-                    IntegralHeight = false
+                    FullRowSelect = true,
+                    HideSelection = false,
+                    ShowLines = true,
+                    ShowPlusMinus = true,
+                    ShowRootLines = true
                 };
-                _resultsList.DoubleClick += OnResultsListDoubleClick;
-                _resultsList.KeyDown += OnResultsListKeyDown;
-                _resultsList.MouseUp += OnResultsListMouseUp;
+                _resultsTree.NodeMouseDoubleClick += OnResultsTreeDoubleClick;
+                _resultsTree.NodeMouseClick += OnResultsTreeMouseClick;
+                _resultsTree.KeyDown += OnResultsTreeKeyDown;
 
-                _resultsPanel.Controls.Add(_resultsList);
+                _resultsPanel.Controls.Add(_resultsTree);
                 _resultsPanel.Controls.Add(_statusLabel);
 
                 host.Controls.Add(_searchBarPanel);
@@ -164,7 +197,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 if (_hostedInsideTree)
                 {
                     _searchBarPanel.Dock = DockStyle.None;
-                    _searchBarPanel.Anchor = AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right;
+                    _searchBarPanel.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
                     _searchBarPanel.BringToFront();
                     _resultsPanel.BringToFront();
                 }
@@ -201,7 +234,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     EnsureSearchBarVisible();
                 }
 
-                _logger?.Info($"Barra de búsqueda adjuntada en {host.GetType().Name} (HostedInsideTree={_hostedInsideTree}, Tree={_tree.GetType().Name}, Size={_tree.ClientSize}).");
+                _logger?.Info($"Barra de búsqueda adjuntada en la parte superior de {host.GetType().Name} (HostedInsideTree={_hostedInsideTree}).");
             }
             catch (Exception ex)
             {
@@ -209,7 +242,53 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
         }
 
+        public void ApplyTheme()
+        {
+            if (!_attached || _tree == null || _tree.IsDisposed) return;
+
+            Color treeBg = _tree.BackColor;
+            bool isDark = ((0.299 * treeBg.R) + (0.587 * treeBg.G) + (0.114 * treeBg.B)) < 128.0;
+
+            Color barBg = isDark ? Color.FromArgb(45, 45, 48) : Color.FromArgb(240, 240, 240);
+            Color inputBg = isDark ? Color.FromArgb(30, 30, 30) : Color.White;
+            Color fg = isDark ? Color.FromArgb(241, 241, 241) : Color.FromArgb(30, 30, 30);
+            Color mutedFg = isDark ? Color.FromArgb(180, 180, 180) : Color.FromArgb(90, 90, 90);
+
+            _itemTextColor = fg;
+            _categoryTextColor = isDark ? Color.FromArgb(120, 185, 255) : Color.FromArgb(0, 90, 165);
+
+            _searchBarPanel.BackColor = barBg;
+            _searchTextBox.BackColor = inputBg;
+            _searchTextBox.ForeColor = fg;
+            _clearButton.BackColor = barBg;
+            _clearButton.ForeColor = fg;
+
+            _resultsPanel.BackColor = treeBg;
+            _statusLabel.BackColor = barBg;
+            _statusLabel.ForeColor = mutedFg;
+            _resultsTree.BackColor = treeBg;
+            _resultsTree.ForeColor = fg;
+
+            _categoryFont?.Dispose();
+            _categoryFont = new Font(_resultsTree.Font, FontStyle.Bold);
+
+            foreach (TreeNode catNode in _resultsTree.Nodes)
+            {
+                catNode.ForeColor = _categoryTextColor;
+                catNode.NodeFont = _categoryFont;
+                foreach (TreeNode child in catNode.Nodes)
+                {
+                    child.ForeColor = _itemTextColor;
+                }
+            }
+        }
+
         private void OnHostLayout(object sender, LayoutEventArgs e)
+        {
+            EnsureSearchBarVisible();
+        }
+
+        private void OnTreeLayoutChanged(object sender, EventArgs e)
         {
             EnsureSearchBarVisible();
         }
@@ -229,8 +308,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 if (_hostedInsideTree)
                 {
                     int w = Math.Max(80, _tree.ClientSize.Width);
-                    int h = Math.Max(barHeight, _tree.ClientSize.Height);
-                    _searchBarPanel.SetBounds(0, h - barHeight, w, barHeight);
+                    _searchBarPanel.SetBounds(0, 0, w, barHeight);
                     _searchBarPanel.Visible = true;
                     _searchBarPanel.BringToFront();
                 }
@@ -271,36 +349,6 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
         }
 
-        public void ApplyTheme()
-        {
-            if (!_attached || _tree == null || _tree.IsDisposed) return;
-
-            Color treeBg = _tree.BackColor;
-            bool isDark = ((0.299 * treeBg.R) + (0.587 * treeBg.G) + (0.114 * treeBg.B)) < 128.0;
-
-            Color barBg = isDark ? Color.FromArgb(45, 45, 48) : Color.FromArgb(240, 240, 240);
-            Color inputBg = isDark ? Color.FromArgb(30, 30, 30) : Color.White;
-            Color fg = isDark ? Color.FromArgb(241, 241, 241) : Color.FromArgb(30, 30, 30);
-            Color mutedFg = isDark ? Color.FromArgb(180, 180, 180) : Color.FromArgb(90, 90, 90);
-
-            _searchBarPanel.BackColor = barBg;
-            _searchTextBox.BackColor = inputBg;
-            _searchTextBox.ForeColor = fg;
-            _clearButton.BackColor = barBg;
-            _clearButton.ForeColor = fg;
-
-            _resultsPanel.BackColor = treeBg;
-            _statusLabel.BackColor = barBg;
-            _statusLabel.ForeColor = mutedFg;
-            _resultsList.BackColor = treeBg;
-            _resultsList.ForeColor = fg;
-        }
-
-        private void OnTreeLayoutChanged(object sender, EventArgs e)
-        {
-            EnsureSearchBarVisible();
-        }
-
         private void SyncResultsPanelBounds()
         {
             if (_resultsPanel == null || _tree == null || _tree.IsDisposed) return;
@@ -309,7 +357,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 int barHeight = _searchBarPanel?.Height ?? 28;
                 int w = Math.Max(80, _tree.ClientSize.Width);
                 int h = Math.Max(40, _tree.ClientSize.Height - barHeight);
-                _resultsPanel.SetBounds(0, 0, w, h);
+                _resultsPanel.SetBounds(0, barHeight, w, h);
             }
             else
             {
@@ -326,17 +374,18 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             {
                 _debounceTimer.Stop();
                 _resultsPanel.Visible = false;
-                _resultsList.Items.Clear();
+                _resultsTree.Nodes.Clear();
                 return;
             }
 
             SyncResultsPanelBounds();
             _resultsPanel.Visible = true;
             _resultsPanel.BringToFront();
+            _searchBarPanel.BringToFront();
 
-            // Fase 1: Filtrado instantáneo sobre los nodos ya cargados/desglosados en el árbol (incluyendo Zonas de trabajo).
+            // Fase 1: Filtrado instantáneo sobre los nodos ya cargados/desglosados en el árbol.
             var localMatches = SearchLoadedTreeNodes(query);
-            PopulateResultsList(localMatches);
+            PopulateGroupedResults(localMatches);
             _statusLabel.Text = query.Length >= 2 && _searchServerObjects != null
                 ? $"{localMatches.Count} en árbol — buscando en el servidor..."
                 : $"{localMatches.Count} coincidencia(s) en el árbol.";
@@ -371,7 +420,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
                 Action applyAction = () =>
                 {
-                    if (cts.IsCancellationRequested || _resultsList == null || _resultsList.IsDisposed) return;
+                    if (cts.IsCancellationRequested || _resultsTree == null || _resultsTree.IsDisposed) return;
                     string currentQuery = (_searchTextBox.Text ?? string.Empty).Trim();
                     if (!string.Equals(currentQuery, query, StringComparison.OrdinalIgnoreCase)) return;
 
@@ -389,7 +438,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                             {
                                 merged.Add(new ObjectExplorerSearchItem
                                 {
-                                    DisplayText = $"{obj.Schema}.{obj.Name} [{obj.Database}] ({obj.DisplayTypeEs})",
+                                    DisplayText = $"{obj.Schema}.{obj.Name} [{obj.Database}]",
+                                    Category = MapObjectTypeToCategory(obj.ObjectType),
                                     DedupKey = key,
                                     DatabaseObject = obj
                                 });
@@ -397,7 +447,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                         }
                     }
 
-                    PopulateResultsList(merged);
+                    PopulateGroupedResults(merged);
                     _statusLabel.Text = merged.Count == 0
                         ? $"Sin resultados para '{query}'."
                         : $"{merged.Count} coincidencia(s) (árbol + servidor).";
@@ -414,7 +464,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
             catch (OperationCanceledException)
             {
-                // Búsqueda cancelada por una nueva pulsación de tecla.
+                // Búsqueda cancelada por nueva pulsación.
             }
             catch (Exception ex)
             {
@@ -423,7 +473,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 {
                     Action errAction = () =>
                     {
-                        _statusLabel.Text = $"{_resultsList.Items.Count} en árbol (no se pudo consultar servidor).";
+                        _statusLabel.Text = "Mostrando resultados locales (no se pudo consultar servidor).";
                     };
                     if (_statusLabel.InvokeRequired) _statusLabel.BeginInvoke(errAction);
                     else errAction();
@@ -462,14 +512,18 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 {
                     if (node.Tag is WorkspaceNodeTag wsTag)
                     {
+                        string wsName = FindParentWorkspaceName(node);
+
                         if (wsTag.Kind == "SqlScript" && wsTag.Item != null)
                         {
-                            string key = $"SCRIPT|{wsTag.Item.FilePath}";
+                            string key = $"SCRIPT|{wsTag.WorkspaceId}|{wsTag.Item.FilePath}";
                             if (seen.Add(key))
                             {
+                                string label = string.IsNullOrWhiteSpace(wsName) ? text : $"{text} [{wsName}]";
                                 results.Add(new ObjectExplorerSearchItem
                                 {
-                                    DisplayText = $"{text} (Script en Zona)",
+                                    DisplayText = label,
+                                    Category = CatWorkspaces,
                                     DedupKey = key,
                                     TreeNode = node,
                                     SqlScriptFilePath = wsTag.Item.FilePath
@@ -487,12 +541,14 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                                 ObjectType = wsTag.Item.ObjectType,
                                 Urn = wsTag.Item.Urn
                             };
-                            string key = BuildObjectKey(info.Database, info.Schema, info.Name, info.ObjectType);
+                            string key = $"WSOBJ|{wsTag.WorkspaceId}|{info.Database}|{info.ObjectType}|{info.Schema}.{info.Name}";
                             if (seen.Add(key))
                             {
+                                string label = string.IsNullOrWhiteSpace(wsName) ? text : $"{text} [{wsName}]";
                                 results.Add(new ObjectExplorerSearchItem
                                 {
-                                    DisplayText = $"{text} (Zona de trabajo)",
+                                    DisplayText = label,
+                                    Category = CatWorkspaces,
                                     DedupKey = key,
                                     TreeNode = node,
                                     DatabaseObject = info
@@ -506,7 +562,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                             {
                                 results.Add(new ObjectExplorerSearchItem
                                 {
-                                    DisplayText = $"{text} ({(wsTag.Kind == "Workspace" ? "Zona de trabajo" : "Carpeta")})",
+                                    DisplayText = text,
+                                    Category = CatWorkspaces,
                                     DedupKey = key,
                                     TreeNode = node
                                 });
@@ -523,7 +580,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                             {
                                 results.Add(new ObjectExplorerSearchItem
                                 {
-                                    DisplayText = $"{nativeInfo.Schema}.{nativeInfo.Name} [{nativeInfo.Database}] ({nativeInfo.DisplayTypeEs})",
+                                    DisplayText = $"{nativeInfo.Schema}.{nativeInfo.Name} [{nativeInfo.Database}]",
+                                    Category = MapObjectTypeToCategory(nativeInfo.ObjectType),
                                     DedupKey = key,
                                     TreeNode = node,
                                     DatabaseObject = nativeInfo
@@ -538,6 +596,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                                 results.Add(new ObjectExplorerSearchItem
                                 {
                                     DisplayText = text,
+                                    Category = CatOther,
                                     DedupKey = key,
                                     TreeNode = node
                                 });
@@ -553,24 +612,71 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
         }
 
-        private void PopulateResultsList(List<ObjectExplorerSearchItem> items)
+        private void PopulateGroupedResults(List<ObjectExplorerSearchItem> items)
         {
-            _resultsList.BeginUpdate();
+            _resultsTree.BeginUpdate();
             try
             {
-                _resultsList.Items.Clear();
-                foreach (var item in items)
+                _resultsTree.Nodes.Clear();
+
+                var grouped = items
+                    .GroupBy(i => string.IsNullOrEmpty(i.Category) ? CatOther : i.Category)
+                    .ToDictionary(g => g.Key, g => g.OrderBy(x => x.DisplayText, StringComparer.OrdinalIgnoreCase).ToList());
+
+                TreeNode firstItemNode = null;
+
+                foreach (string category in CategoryOrder)
                 {
-                    _resultsList.Items.Add(item);
+                    if (!grouped.TryGetValue(category, out var catItems) || catItems.Count == 0)
+                    {
+                        continue;
+                    }
+
+                    var catNode = new TreeNode($"{category} ({catItems.Count})")
+                    {
+                        ForeColor = _categoryTextColor,
+                        NodeFont = _categoryFont
+                    };
+
+                    foreach (var item in catItems)
+                    {
+                        var itemNode = new TreeNode(item.DisplayText)
+                        {
+                            Tag = item,
+                            ForeColor = _itemTextColor
+                        };
+                        catNode.Nodes.Add(itemNode);
+                        if (firstItemNode == null) firstItemNode = itemNode;
+                    }
+
+                    _resultsTree.Nodes.Add(catNode);
+                    catNode.Expand();
                 }
-                if (_resultsList.Items.Count > 0)
+
+                if (firstItemNode != null)
                 {
-                    _resultsList.SelectedIndex = 0;
+                    _resultsTree.SelectedNode = firstItemNode;
                 }
             }
             finally
             {
-                _resultsList.EndUpdate();
+                _resultsTree.EndUpdate();
+            }
+        }
+
+        private static string MapObjectTypeToCategory(string objectType)
+        {
+            switch ((objectType ?? string.Empty).ToLowerInvariant())
+            {
+                case "table": return CatTables;
+                case "storedprocedure": return CatStoredProcedures;
+                case "function": return CatFunctions;
+                case "datatype":
+                case "userdefineddatatype":
+                case "userdefinedtabletype": return CatDataTypes;
+                case "view": return CatViews;
+                case "trigger": return CatTriggers;
+                default: return CatOther;
             }
         }
 
@@ -582,52 +688,50 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 e.SuppressKeyPress = true;
                 ClearSearch(focusTree: true);
             }
-            else if (e.KeyCode == Keys.Down && _resultsList.Items.Count > 0)
+            else if (e.KeyCode == Keys.Down && _resultsTree.Nodes.Count > 0)
             {
                 e.Handled = true;
-                _resultsList.Focus();
+                _resultsTree.Focus();
             }
             else if (e.KeyCode == Keys.Enter)
             {
                 e.Handled = true;
                 e.SuppressKeyPress = true;
-                if (_resultsList.SelectedItem is ObjectExplorerSearchItem selected)
+                if (_resultsTree.SelectedNode?.Tag is ObjectExplorerSearchItem selected)
                 {
                     ActivateSearchItem(selected);
                 }
             }
         }
 
-        private void OnResultsListKeyDown(object sender, KeyEventArgs e)
+        private void OnResultsTreeKeyDown(object sender, KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape)
             {
                 e.Handled = true;
                 ClearSearch(focusTree: true);
             }
-            else if (e.KeyCode == Keys.Enter && _resultsList.SelectedItem is ObjectExplorerSearchItem selected)
+            else if (e.KeyCode == Keys.Enter && _resultsTree.SelectedNode?.Tag is ObjectExplorerSearchItem selected)
             {
                 e.Handled = true;
                 ActivateSearchItem(selected);
             }
         }
 
-        private void OnResultsListDoubleClick(object sender, EventArgs e)
+        private void OnResultsTreeDoubleClick(object sender, TreeNodeMouseClickEventArgs e)
         {
-            if (_resultsList.SelectedItem is ObjectExplorerSearchItem selected)
+            if (e.Node?.Tag is ObjectExplorerSearchItem selected)
             {
                 ActivateSearchItem(selected);
             }
         }
 
-        private void OnResultsListMouseUp(object sender, MouseEventArgs e)
+        private void OnResultsTreeMouseClick(object sender, TreeNodeMouseClickEventArgs e)
         {
-            if (e.Button != MouseButtons.Right) return;
-            int idx = _resultsList.IndexFromPoint(e.Location);
-            if (idx < 0 || idx >= _resultsList.Items.Count) return;
+            if (e.Button != MouseButtons.Right || e.Node == null) return;
+            _resultsTree.SelectedNode = e.Node;
 
-            _resultsList.SelectedIndex = idx;
-            if (!(_resultsList.Items[idx] is ObjectExplorerSearchItem item)) return;
+            if (!(e.Node.Tag is ObjectExplorerSearchItem item)) return;
 
             var menu = new ContextMenuStrip();
 
@@ -644,17 +748,20 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             if (item.DatabaseObject != null)
             {
                 menu.Items.Add(new ToolStripSeparator());
-                var includeSubMenu = new ToolStripMenuItem($"Incluir {item.DatabaseObject.DisplayTypeEs} a la zona de trabajo como");
-                if (string.Equals(item.DatabaseObject.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+
+                if (_generateObjectScriptOnly != null)
                 {
-                    includeSubMenu.DropDownItems.Add("INSERT", null, (_, __) =>
-                        _includeObjectAsScript?.Invoke(item.DatabaseObject, NativeScriptMode.Insert));
+                    var genOnlyMenu = new ToolStripMenuItem("Generar script como");
+                    ObjectExplorerBridge.PopulateScriptModeSubMenu(genOnlyMenu, item.DatabaseObject, _generateObjectScriptOnly);
+                    menu.Items.Add(genOnlyMenu);
                 }
-                includeSubMenu.DropDownItems.Add("CREATE", null, (_, __) =>
-                    _includeObjectAsScript?.Invoke(item.DatabaseObject, NativeScriptMode.Create));
-                includeSubMenu.DropDownItems.Add("ALTER OR CREATE", null, (_, __) =>
-                    _includeObjectAsScript?.Invoke(item.DatabaseObject, NativeScriptMode.AlterOrCreate));
-                menu.Items.Add(includeSubMenu);
+
+                if (_includeObjectAsScript != null)
+                {
+                    var includeSubMenu = new ToolStripMenuItem("Generar script y agregar a zona de trabajo como");
+                    ObjectExplorerBridge.PopulateScriptModeSubMenu(includeSubMenu, item.DatabaseObject, _includeObjectAsScript);
+                    menu.Items.Add(includeSubMenu);
+                }
 
                 if (_addNativeObjectReference != null)
                 {
@@ -665,8 +772,22 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             if (menu.Items.Count > 0)
             {
-                menu.Show(_resultsList, e.Location);
+                menu.Show(_resultsTree, e.Location);
             }
+        }
+
+        private static string FindParentWorkspaceName(TreeNode node)
+        {
+            TreeNode cur = node?.Parent;
+            while (cur != null)
+            {
+                if (cur.Tag is WorkspaceNodeTag tag && tag.Kind == "Workspace")
+                {
+                    return cur.Text;
+                }
+                cur = cur.Parent;
+            }
+            return null;
         }
 
         private void ActivateSearchItem(ObjectExplorerSearchItem item)
@@ -676,6 +797,13 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             if (!string.IsNullOrWhiteSpace(item.SqlScriptFilePath))
             {
                 _openSqlScript?.Invoke(item.SqlScriptFilePath);
+                return;
+            }
+
+            // Doble clic sobre un objeto encontrado abre por defecto su script CREATE.
+            if (item.DatabaseObject != null && _generateObjectScriptOnly != null)
+            {
+                _generateObjectScriptOnly(item.DatabaseObject, NativeScriptMode.Create);
                 return;
             }
 
@@ -749,6 +877,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _debounceTimer.Dispose();
                 _debounceTimer = null;
             }
+            _categoryFont?.Dispose();
+            _toolTip?.Dispose();
             if (_tree != null)
             {
                 if (!_hostedInsideTree && _tree.Parent != null && !_tree.Parent.IsDisposed)

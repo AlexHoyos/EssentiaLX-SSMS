@@ -17,8 +17,11 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
     public enum NativeScriptMode
     {
         Insert,
+        Update,
         Create,
-        AlterOrCreate
+        AlterOrCreate,
+        Drop,
+        DropAndCreate
     }
 
     public sealed class NativeDatabaseObjectInfo
@@ -41,6 +44,9 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     case "storedprocedure": return "Procedimiento";
                     case "function": return "Función";
                     case "trigger": return "Trigger";
+                    case "datatype":
+                    case "userdefineddatatype":
+                    case "userdefinedtabletype": return "Tipo de dato";
                     default: return "Objeto";
                 }
             }
@@ -63,7 +69,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex UrnObjectRegex = new Regex(
-            @"/(?<type>Table|View|StoredProcedure|UserDefinedFunction|Trigger)\[@Name='(?<name>(?:''|[^'])+)'(?:\s+and\s+@Schema='(?<schema>(?:''|[^'])+)')?\]",
+            @"/(?<type>Table|View|StoredProcedure|UserDefinedFunction|Trigger|UserDefinedDataType|UserDefinedTableType)\[@Name='(?<name>(?:''|[^'])+)'(?:\s+and\s+@Schema='(?<schema>(?:''|[^'])+)')?\]",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private readonly WorkspaceManager _workspaceManager;
@@ -74,8 +80,10 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private readonly Action<string, string, string> _onRequestRenameWorkspace;
         private readonly Action<string, string, string, string> _onRequestRenameScript;
         private readonly Action<NativeDatabaseObjectInfo, NativeScriptMode> _onRequestIncludeObjectAsScript;
+        private readonly Action<NativeDatabaseObjectInfo, NativeScriptMode> _onRequestGenerateObjectScriptOnly;
         private readonly Action<NativeDatabaseObjectInfo> _onRequestAddNativeObjectReference;
         private readonly Func<string, string, CancellationToken, Task<IReadOnlyList<NativeDatabaseObjectInfo>>> _onSearchServerObjects;
+        private readonly Action<string, string> _onRequestGenerateScripts;
         private readonly HashSet<ContextMenuStrip> _hookedContextMenus = new HashSet<ContextMenuStrip>();
         private object _objectExplorerService;
         private TreeView _objectExplorerTree;
@@ -93,7 +101,9 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             Action<string, string, string, string> onRequestRenameScript = null,
             Action<NativeDatabaseObjectInfo, NativeScriptMode> onRequestIncludeObjectAsScript = null,
             Action<NativeDatabaseObjectInfo> onRequestAddNativeObjectReference = null,
-            Func<string, string, CancellationToken, Task<IReadOnlyList<NativeDatabaseObjectInfo>>> onSearchServerObjects = null)
+            Func<string, string, CancellationToken, Task<IReadOnlyList<NativeDatabaseObjectInfo>>> onSearchServerObjects = null,
+            Action<string, string> onRequestGenerateScripts = null,
+            Action<NativeDatabaseObjectInfo, NativeScriptMode> onRequestGenerateObjectScriptOnly = null)
         {
             _workspaceManager = workspaceManager;
             _logger = logger;
@@ -105,6 +115,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             _onRequestIncludeObjectAsScript = onRequestIncludeObjectAsScript;
             _onRequestAddNativeObjectReference = onRequestAddNativeObjectReference;
             _onSearchServerObjects = onSearchServerObjects;
+            _onRequestGenerateScripts = onRequestGenerateScripts;
+            _onRequestGenerateObjectScriptOnly = onRequestGenerateObjectScriptOnly;
             _workspaceManager.WorkspacesChanged += OnWorkspacesChanged;
         }
 
@@ -145,6 +157,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     LocateNativeObjectInTree,
                     _onOpenSqlScript,
                     _onRequestIncludeObjectAsScript,
+                    _onRequestGenerateObjectScriptOnly,
                     _onRequestAddNativeObjectReference);
                 _searchController.Attach();
 
@@ -789,6 +802,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 if (!prog.IsExpanded) prog.Expand();
                 if (lower == "storedprocedure") return FindChildByNames(prog, "Stored Procedures", "Procedimientos almacenados");
                 if (lower == "function") return FindChildByNames(prog, "Functions", "Funciones");
+                if (lower == "datatype") return FindChildByNames(prog, "Types", "Tipos");
                 if (lower == "trigger") return FindChildByNames(prog, "Database Triggers", "Desencadenadores de base de datos");
             }
             return null;
@@ -938,25 +952,27 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 if (info == null) return;
 
                 var sep = new ToolStripSeparator { Tag = NativeMenuItemTag };
-                var includeSubMenu = new ToolStripMenuItem($"Incluir {info.DisplayTypeEs} a la zona de trabajo como")
-                {
-                    Tag = NativeMenuItemTag
-                };
+                menu.Items.Add(sep);
 
-                if (string.Equals(info.ObjectType, "Table", StringComparison.OrdinalIgnoreCase))
+                if (_onRequestGenerateObjectScriptOnly != null)
                 {
-                    includeSubMenu.DropDownItems.Add("INSERT", null, (_, __) =>
-                        _onRequestIncludeObjectAsScript?.Invoke(info, NativeScriptMode.Insert));
+                    var genOnlyMenu = new ToolStripMenuItem($"Generar script de {info.DisplayTypeEs} como")
+                    {
+                        Tag = NativeMenuItemTag
+                    };
+                    PopulateScriptModeSubMenu(genOnlyMenu, info, _onRequestGenerateObjectScriptOnly);
+                    menu.Items.Add(genOnlyMenu);
                 }
 
-                includeSubMenu.DropDownItems.Add("CREATE", null, (_, __) =>
-                    _onRequestIncludeObjectAsScript?.Invoke(info, NativeScriptMode.Create));
-
-                includeSubMenu.DropDownItems.Add("ALTER OR CREATE", null, (_, __) =>
-                    _onRequestIncludeObjectAsScript?.Invoke(info, NativeScriptMode.AlterOrCreate));
-
-                menu.Items.Add(sep);
-                menu.Items.Add(includeSubMenu);
+                if (_onRequestIncludeObjectAsScript != null)
+                {
+                    var includeSubMenu = new ToolStripMenuItem($"Generar script y agregar {info.DisplayTypeEs} a zona de trabajo como")
+                    {
+                        Tag = NativeMenuItemTag
+                    };
+                    PopulateScriptModeSubMenu(includeSubMenu, info, _onRequestIncludeObjectAsScript);
+                    menu.Items.Add(includeSubMenu);
+                }
 
                 if (_onRequestAddNativeObjectReference != null)
                 {
@@ -967,10 +983,52 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     addRefItem.Click += (_, __) => _onRequestAddNativeObjectReference(info);
                     menu.Items.Add(addRefItem);
                 }
+
+                if (_onRequestGenerateScripts != null)
+                {
+                    var genScriptItem = new ToolStripMenuItem("EssentiaLX: Generar Scripts con Plantillas y Filtros...")
+                    {
+                        Tag = NativeMenuItemTag
+                    };
+                    genScriptItem.Click += (_, __) => _onRequestGenerateScripts(info.ServerKey, info.Database);
+                    menu.Items.Add(genScriptItem);
+                }
             }
             catch (Exception ex)
             {
                 _logger.Error("Error al inyectar opciones de EssentiaLX en menú contextual de Object Explorer.", ex);
+            }
+        }
+
+        internal static void PopulateScriptModeSubMenu(
+            ToolStripMenuItem parentMenu,
+            NativeDatabaseObjectInfo info,
+            Action<NativeDatabaseObjectInfo, NativeScriptMode> handler)
+        {
+            if (parentMenu == null || info == null || handler == null) return;
+
+            string type = (info.ObjectType ?? string.Empty).ToLowerInvariant();
+            if (type == "table")
+            {
+                parentMenu.DropDownItems.Add("INSERT", null, (_, __) => handler(info, NativeScriptMode.Insert));
+                parentMenu.DropDownItems.Add("UPDATE", null, (_, __) => handler(info, NativeScriptMode.Update));
+                parentMenu.DropDownItems.Add(new ToolStripSeparator());
+                parentMenu.DropDownItems.Add("CREATE", null, (_, __) => handler(info, NativeScriptMode.Create));
+                parentMenu.DropDownItems.Add("DROP", null, (_, __) => handler(info, NativeScriptMode.Drop));
+                parentMenu.DropDownItems.Add("DROP AND CREATE", null, (_, __) => handler(info, NativeScriptMode.DropAndCreate));
+            }
+            else if (type == "view" || type == "storedprocedure" || type == "function" || type == "trigger")
+            {
+                parentMenu.DropDownItems.Add("CREATE", null, (_, __) => handler(info, NativeScriptMode.Create));
+                parentMenu.DropDownItems.Add("ALTER OR CREATE", null, (_, __) => handler(info, NativeScriptMode.AlterOrCreate));
+                parentMenu.DropDownItems.Add("DROP", null, (_, __) => handler(info, NativeScriptMode.Drop));
+                parentMenu.DropDownItems.Add("DROP AND CREATE", null, (_, __) => handler(info, NativeScriptMode.DropAndCreate));
+            }
+            else
+            {
+                parentMenu.DropDownItems.Add("CREATE", null, (_, __) => handler(info, NativeScriptMode.Create));
+                parentMenu.DropDownItems.Add("DROP", null, (_, __) => handler(info, NativeScriptMode.Drop));
+                parentMenu.DropDownItems.Add("DROP AND CREATE", null, (_, __) => handler(info, NativeScriptMode.DropAndCreate));
             }
         }
 
@@ -1004,7 +1062,10 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     string rawType = objMatch.Groups["type"].Value;
                     string normalizedType = string.Equals(rawType, "UserDefinedFunction", StringComparison.OrdinalIgnoreCase)
                         ? "Function"
-                        : rawType;
+                        : (string.Equals(rawType, "UserDefinedDataType", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(rawType, "UserDefinedTableType", StringComparison.OrdinalIgnoreCase))
+                            ? "DataType"
+                            : rawType;
                     string schema = objMatch.Groups["schema"].Success
                         ? objMatch.Groups["schema"].Value.Replace("''", "'")
                         : "dbo";
@@ -1103,6 +1164,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             if (lower == "views" || lower == "vistas") return "View";
             if (lower == "stored procedures" || lower == "procedimientos almacenados") return "StoredProcedure";
             if (lower.Contains("function") || lower.Contains("funci")) return "Function";
+            if (lower.Contains("data type") || lower.Contains("table type") || lower.Contains("tipos de datos") || lower.Contains("tipos de tabla")) return "DataType";
             if (lower == "triggers" || lower == "desencadenadores") return "Trigger";
             return null;
         }

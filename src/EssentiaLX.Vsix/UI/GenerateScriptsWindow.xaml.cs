@@ -49,7 +49,8 @@ namespace EssentiaLX.Vsix.UI
             TemplateRepository templateRepo,
             SettingsRepository settingsRepo,
             FileLogger logger,
-            string initialConnectionString = null)
+            string initialConnectionString = null,
+            string initialDatabaseName = null)
         {
             InitializeComponent();
             _templateRepo = templateRepo;
@@ -67,6 +68,11 @@ namespace EssentiaLX.Vsix.UI
             OperatorColumn.ItemsSource = FilterOperators;
 
             RestoreSavedState();
+
+            if (!string.IsNullOrWhiteSpace(initialDatabaseName))
+            {
+                DatabaseNameCombo.Text = initialDatabaseName;
+            }
 
             Loaded += async (_, __) => await TryLoadDatabasesAsync(silent: true);
             Closing += (_, __) => PersistCurrentOptions(silent: true);

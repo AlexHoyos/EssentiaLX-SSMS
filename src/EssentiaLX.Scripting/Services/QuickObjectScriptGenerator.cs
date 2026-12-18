@@ -13,8 +13,11 @@ namespace EssentiaLX.Scripting.Services
     public enum ObjectScriptActionKind
     {
         Insert,
+        Update,
         Create,
-        AlterOrCreate
+        AlterOrCreate,
+        Drop,
+        DropAndCreate
     }
 
     public sealed class QuickObjectScriptGenerator
@@ -61,6 +64,13 @@ namespace EssentiaLX.Scripting.Services
                 return sb.ToString();
             }
 
+            if (kind == ObjectScriptActionKind.Update)
+            {
+                string updateTemplate = await GenerateUpdateTemplateAsync(connectionString, databaseName, schema, objectName, ct);
+                sb.AppendLine(updateTemplate);
+                return sb.ToString();
+            }
+
             var selection = new ScriptObjectSelection
             {
                 Schema = schema,
@@ -70,14 +80,21 @@ namespace EssentiaLX.Scripting.Services
 
             var opts = new ScriptingOptions
             {
-                ScriptCreate = true,
-                ScriptDrop = kind == ObjectScriptActionKind.AlterOrCreate && IsTable(objectType),
+                ScriptCreate = kind == ObjectScriptActionKind.Create || kind == ObjectScriptActionKind.AlterOrCreate || kind == ObjectScriptActionKind.DropAndCreate,
+                ScriptDrop = kind == ObjectScriptActionKind.Drop || kind == ObjectScriptActionKind.DropAndCreate || (kind == ObjectScriptActionKind.AlterOrCreate && IsTable(objectType)),
                 IncludeIfNotExists = true,
                 ScriptIndexes = true,
                 ScriptForeignKeys = true,
                 ScriptTriggers = false,
                 BatchSeparator = "GO"
             };
+
+            if (kind == ObjectScriptActionKind.Drop)
+            {
+                string dropDdl = TryGenerateDropDdl(connectionString, databaseName, selection, opts);
+                sb.AppendLine(dropDdl);
+                return sb.ToString();
+            }
 
             if (kind == ObjectScriptActionKind.Create)
             {
@@ -86,11 +103,10 @@ namespace EssentiaLX.Scripting.Services
                 return sb.ToString();
             }
 
-            // AlterOrCreate
-            if (IsTable(objectType))
+            if (kind == ObjectScriptActionKind.DropAndCreate || (kind == ObjectScriptActionKind.AlterOrCreate && IsTable(objectType)))
             {
-                string dropDdl = _ddlGenerator.GenerateDdl(connectionString, databaseName, selection, opts, scriptDropOnly: true, scriptCreateOnly: false);
-                string createDdl = _ddlGenerator.GenerateDdl(connectionString, databaseName, selection, opts, scriptDropOnly: false, scriptCreateOnly: true);
+                string dropDdl = TryGenerateDropDdl(connectionString, databaseName, selection, opts);
+                string createDdl = await TryGenerateDdlOrModuleDefinitionAsync(connectionString, databaseName, selection, opts, scriptDropOnly: false, scriptCreateOnly: true, ct);
                 if (!string.IsNullOrWhiteSpace(dropDdl))
                 {
                     sb.AppendLine(dropDdl.TrimEnd());
@@ -99,13 +115,12 @@ namespace EssentiaLX.Scripting.Services
                 sb.AppendLine(createDdl.TrimEnd());
                 return sb.ToString();
             }
-            else
-            {
-                string createDdl = await TryGenerateDdlOrModuleDefinitionAsync(connectionString, databaseName, selection, opts, scriptDropOnly: false, scriptCreateOnly: true, ct);
-                string createOrAlter = TransformCreateToCreateOrAlter(createDdl);
-                sb.AppendLine(createOrAlter);
-                return sb.ToString();
-            }
+
+            // AlterOrCreate para objetos programables (View / StoredProcedure / Function / Trigger)
+            string baseCreate = await TryGenerateDdlOrModuleDefinitionAsync(connectionString, databaseName, selection, opts, scriptDropOnly: false, scriptCreateOnly: true, ct);
+            string createOrAlter = TransformCreateToCreateOrAlter(baseCreate);
+            sb.AppendLine(createOrAlter);
+            return sb.ToString();
         }
 
         public static string TransformCreateToCreateOrAlter(string sql)
@@ -118,6 +133,52 @@ namespace EssentiaLX.Scripting.Services
             }
 
             return CreateProgrammableRegex.Replace(sql, m => $"CREATE OR ALTER {m.Groups["kind"].Value}", count: 1);
+        }
+
+        public static string BuildFallbackDropStatement(string schema, string objectName, string objectType)
+        {
+            string fullName = $"{WhereClauseBuilder.QuoteIdentifier(schema)}.{WhereClauseBuilder.QuoteIdentifier(objectName)}";
+            switch ((objectType ?? string.Empty).ToLowerInvariant())
+            {
+                case "table":
+                    return $"DROP TABLE IF EXISTS {fullName};\r\nGO";
+                case "view":
+                    return $"DROP VIEW IF EXISTS {fullName};\r\nGO";
+                case "storedprocedure":
+                    return $"DROP PROCEDURE IF EXISTS {fullName};\r\nGO";
+                case "function":
+                    return $"DROP FUNCTION IF EXISTS {fullName};\r\nGO";
+                case "trigger":
+                    return $"DROP TRIGGER IF EXISTS {fullName};\r\nGO";
+                case "datatype":
+                case "userdefineddatatype":
+                case "userdefinedtabletype":
+                    return $"DROP TYPE IF EXISTS {fullName};\r\nGO";
+                default:
+                    return $"DROP TABLE IF EXISTS {fullName};\r\nGO";
+            }
+        }
+
+        private string TryGenerateDropDdl(
+            string connectionString,
+            string databaseName,
+            ScriptObjectSelection selection,
+            ScriptingOptions opts)
+        {
+            try
+            {
+                string smoDrop = _ddlGenerator.GenerateDdl(connectionString, databaseName, selection, opts, scriptDropOnly: true, scriptCreateOnly: false);
+                if (!string.IsNullOrWhiteSpace(smoDrop))
+                {
+                    return smoDrop.TrimEnd();
+                }
+            }
+            catch
+            {
+                // Fallback a DROP ... IF EXISTS estándar de SQL Server.
+            }
+
+            return BuildFallbackDropStatement(selection.Schema, selection.Name, selection.ObjectType);
         }
 
         private async Task<string> GenerateInsertTemplateAsync(
@@ -160,6 +221,38 @@ namespace EssentiaLX.Scripting.Services
             return sb.ToString();
         }
 
+        private async Task<string> GenerateUpdateTemplateAsync(
+            string connectionString,
+            string databaseName,
+            string schema,
+            string objectName,
+            CancellationToken ct)
+        {
+            var cols = await _metadataService.GetTableColumnsAsync(connectionString, databaseName, schema, objectName, ct);
+            var updatable = cols.Where(c => !c.IsExcludedFromInsert && !c.IsIdentity).ToList();
+            if (updatable.Count == 0)
+            {
+                updatable = cols.Where(c => !c.IsExcludedFromInsert).ToList();
+            }
+
+            string fullTable = $"{WhereClauseBuilder.QuoteIdentifier(schema)}.{WhereClauseBuilder.QuoteIdentifier(objectName)}";
+            if (updatable.Count == 0)
+            {
+                return $"UPDATE {fullTable}\r\n   SET /* columnas */\r\n WHERE <Condiciones de búsqueda,,>;\r\nGO";
+            }
+
+            var sb = new StringBuilder();
+            sb.AppendLine($"UPDATE {fullTable}");
+            for (int i = 0; i < updatable.Count; i++)
+            {
+                string prefix = i == 0 ? "   SET " : "      ,";
+                sb.AppendLine($"{prefix}{WhereClauseBuilder.QuoteIdentifier(updatable[i].Name)} = <{updatable[i].Name}, {updatable[i].SqlTypeName},>");
+            }
+            sb.AppendLine(" WHERE <Condiciones de búsqueda,,>;");
+            sb.AppendLine("GO");
+            return sb.ToString();
+        }
+
         private async Task<string> TryGenerateDdlOrModuleDefinitionAsync(
             string connectionString,
             string databaseName,
@@ -185,7 +278,6 @@ namespace EssentiaLX.Scripting.Services
                 }
             }
 
-            // Fallback usando OBJECT_DEFINITION en sys.sql_modules (funciona para Views, SPs, Functions y Triggers).
             const string sql = @"
 SELECT m.definition
 FROM sys.sql_modules m

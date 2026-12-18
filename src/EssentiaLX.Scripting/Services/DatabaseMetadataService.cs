@@ -90,28 +90,43 @@ ORDER BY name;";
                         int remaining = Math.Max(1, maxResults - results.Count);
                         string quotedDb = WhereClauseBuilder.QuoteIdentifier(db);
                         string objSql = $@"
-SELECT TOP ({remaining})
-       s.name AS SchemaName,
-       o.name AS ObjectName,
-       CASE o.type
-           WHEN 'U'  THEN 'Table'
-           WHEN 'V'  THEN 'View'
-           WHEN 'P'  THEN 'StoredProcedure'
-           WHEN 'FN' THEN 'Function'
-           WHEN 'IF' THEN 'Function'
-           WHEN 'TF' THEN 'Function'
-           WHEN 'TR' THEN 'Trigger'
-           ELSE o.type_desc
-       END AS ObjectType
-FROM {quotedDb}.sys.objects o
-INNER JOIN {quotedDb}.sys.schemas s ON o.schema_id = s.schema_id
-WHERE o.is_ms_shipped = 0
-  AND o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF', 'TR')
-  AND (
-      o.name LIKE @Pattern
-      OR (s.name + '.' + o.name) LIKE @Pattern
-  )
-ORDER BY o.name;";
+SELECT TOP ({remaining}) SchemaName, ObjectName, ObjectType
+FROM (
+    SELECT s.name AS SchemaName,
+           o.name AS ObjectName,
+           CASE o.type
+               WHEN 'U'  THEN 'Table'
+               WHEN 'V'  THEN 'View'
+               WHEN 'P'  THEN 'StoredProcedure'
+               WHEN 'FN' THEN 'Function'
+               WHEN 'IF' THEN 'Function'
+               WHEN 'TF' THEN 'Function'
+               WHEN 'TR' THEN 'Trigger'
+               ELSE o.type_desc
+           END AS ObjectType
+    FROM {quotedDb}.sys.objects o
+    INNER JOIN {quotedDb}.sys.schemas s ON o.schema_id = s.schema_id
+    WHERE o.is_ms_shipped = 0
+      AND o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF', 'TR')
+      AND (
+          o.name LIKE @Pattern
+          OR (s.name + '.' + o.name) LIKE @Pattern
+      )
+
+    UNION ALL
+
+    SELECT s.name AS SchemaName,
+           t.name AS ObjectName,
+           'DataType' AS ObjectType
+    FROM {quotedDb}.sys.types t
+    INNER JOIN {quotedDb}.sys.schemas s ON t.schema_id = s.schema_id
+    WHERE t.is_user_defined = 1
+      AND (
+          t.name LIKE @Pattern
+          OR (s.name + '.' + t.name) LIKE @Pattern
+      )
+) AS Combined
+ORDER BY ObjectType, ObjectName;";
 
                         using (var cmd = new SqlCommand(objSql, conn) { CommandTimeout = 5 })
                         {
