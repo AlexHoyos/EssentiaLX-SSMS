@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Reflection;
@@ -75,6 +76,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private readonly HashSet<ContextMenuStrip> _hookedContextMenus = new HashSet<ContextMenuStrip>();
         private TreeView _objectExplorerTree;
         private TreeNode _lastRightClickedNativeNode;
+        private bool _isRefreshing;
 
         public ObjectExplorerBridge(
             WorkspaceManager workspaceManager,
@@ -113,6 +115,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _objectExplorerTree.NodeMouseDoubleClick += OnNodeDoubleClick;
                 _objectExplorerTree.NodeMouseClick += OnNodeMouseClick;
                 _objectExplorerTree.ContextMenuStripChanged += OnTreeContextMenuStripChanged;
+                _objectExplorerTree.BackColorChanged += OnTreeColorsChanged;
+                _objectExplorerTree.ForeColorChanged += OnTreeColorsChanged;
                 AttachNativeContextMenuHook(_objectExplorerTree.ContextMenuStrip);
 
                 InjectWorkspacesIntoAllServerNodes();
@@ -135,12 +139,12 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             if (current != null && !string.IsNullOrWhiteSpace(current.Text))
             {
-                return current.Text;
+                return AppDataPaths.NormalizeServerKey(current.Text);
             }
 
             if (_objectExplorerTree.Nodes.Count > 0 && !string.IsNullOrWhiteSpace(_objectExplorerTree.Nodes[0].Text))
             {
-                return _objectExplorerTree.Nodes[0].Text;
+                return AppDataPaths.NormalizeServerKey(_objectExplorerTree.Nodes[0].Text);
             }
 
             return "default";
@@ -185,26 +189,51 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
         public void InjectWorkspacesIntoAllServerNodes(string targetServerKey = null, string expandWorkspaceId = null, string expandFolderId = null)
         {
-            if (_objectExplorerTree == null || _objectExplorerTree.IsDisposed) return;
+            if (_objectExplorerTree == null || _objectExplorerTree.IsDisposed || _isRefreshing) return;
 
+            _isRefreshing = true;
             _objectExplorerTree.BeginUpdate();
             try
             {
+                string normalizedTarget = string.IsNullOrWhiteSpace(targetServerKey)
+                    ? null
+                    : AppDataPaths.NormalizeServerKey(targetServerKey);
+
+                bool matchedAny = false;
                 foreach (TreeNode serverNode in _objectExplorerTree.Nodes)
                 {
-                    if (!string.IsNullOrWhiteSpace(targetServerKey) &&
-                        !string.Equals(serverNode.Text?.Trim(), targetServerKey.Trim(), StringComparison.OrdinalIgnoreCase))
+                    if (normalizedTarget != null)
                     {
-                        continue;
+                        string nodeKey = AppDataPaths.NormalizeServerKey(serverNode.Text);
+                        if (!string.Equals(nodeKey, normalizedTarget, StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
                     }
 
+                    matchedAny = true;
                     EnsureWorkspacesRootNode(serverNode, expandWorkspaceId, expandFolderId);
                 }
+
+                // Si ningún nodo coincidió exactamente con targetServerKey, refrescamos todos para no perder la actualización.
+                if (!matchedAny && normalizedTarget != null)
+                {
+                    foreach (TreeNode serverNode in _objectExplorerTree.Nodes)
+                    {
+                        EnsureWorkspacesRootNode(serverNode, expandWorkspaceId, expandFolderId);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("Error al refrescar nodos de Zonas de trabajo en Object Explorer.", ex);
             }
             finally
             {
                 _objectExplorerTree.EndUpdate();
-                _objectExplorerTree.Invalidate();
+                _objectExplorerTree.Invalidate(true);
+                _objectExplorerTree.Update();
+                _isRefreshing = false;
             }
         }
 
@@ -212,7 +241,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         {
             if (serverNode == null) return;
 
-            string serverKey = serverNode.Text;
+            string serverKey = AppDataPaths.NormalizeServerKey(serverNode.Text);
             TreeNode existing = null;
             foreach (TreeNode child in serverNode.Nodes)
             {
@@ -233,50 +262,51 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             var store = _workspaceManager.GetStore(serverKey);
             var icons = ResolveTreeIcons(serverNode);
-            var rebuilt = WorkspaceTreeNodeFactory.BuildRootNode(store, icons);
 
+            TreeNode rootNode;
             if (existing != null)
             {
-                int idx = serverNode.Nodes.IndexOf(existing);
-                serverNode.Nodes.RemoveAt(idx);
-                serverNode.Nodes.Insert(idx, rebuilt);
+                // Actualizamos IN-PLACE para evitar corromper/duplicar nodos en el NavigableTreeView nativo de SSMS.
+                WorkspaceTreeNodeFactory.PopulateRootChildren(existing, store, icons);
+                rootNode = existing;
             }
             else
             {
-                serverNode.Nodes.Insert(0, rebuilt);
+                rootNode = WorkspaceTreeNodeFactory.BuildRootNode(store, icons);
+                serverNode.Nodes.Insert(0, rootNode);
             }
 
             bool shouldExpandRoot = wasRootExpanded
                 || !string.IsNullOrWhiteSpace(expandWorkspaceId)
                 || !string.IsNullOrWhiteSpace(expandFolderId);
 
-            if (shouldExpandRoot)
+            if (shouldExpandRoot && !rootNode.IsExpanded)
             {
-                rebuilt.Expand();
+                rootNode.Expand();
             }
 
-            TreeNode targetNode = RestoreExpandedState(rebuilt, expandedFolders, expandedWorkspaces, expandWorkspaceId, expandFolderId);
+            TreeNode targetNode = RestoreExpandedState(rootNode, expandedFolders, expandedWorkspaces, expandWorkspaceId, expandFolderId);
             if (targetNode != null)
             {
                 EnsureAncestorsExpanded(targetNode);
-                targetNode.Expand();
+                if (!targetNode.IsExpanded)
+                {
+                    targetNode.Expand();
+                }
                 targetNode.EnsureVisible();
             }
         }
 
         private WorkspaceTreeIcons ResolveTreeIcons(TreeNode serverNode)
         {
-            EnsureFallbackIconsRegistered();
-
             var icons = new WorkspaceTreeIcons
             {
-                FolderImageKey = FolderIconKey,
-                FolderSelectedImageKey = FolderIconKey,
-                ObjectImageKey = ObjectIconKey,
-                ScriptImageKey = ScriptIconKey
+                TextColor = ResolveReadableTextColor(serverNode)
             };
 
-            // Si SSMS ya pobló carpetas nativas hermanas (Bases de datos, Seguridad, etc.), reutilizamos su ícono nativo de carpeta.
+            bool foundNativeFolderIcon = false;
+
+            // Si SSMS ya pobló carpetas nativas hermanas (Bases de datos, Seguridad, etc.), reutilizamos su ícono nativo de carpeta sin alterar el ImageList de SSMS.
             foreach (TreeNode sibling in serverNode.Nodes)
             {
                 if (sibling.Tag is WorkspaceNodeTag) continue;
@@ -287,45 +317,110 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     icons.FolderSelectedImageKey = !string.IsNullOrEmpty(sibling.SelectedImageKey)
                         ? sibling.SelectedImageKey
                         : sibling.ImageKey;
+                    foundNativeFolderIcon = true;
                     break;
                 }
 
                 if (sibling.ImageIndex >= 0)
                 {
-                    icons.FolderImageKey = null;
-                    icons.FolderSelectedImageKey = null;
                     icons.FolderImageIndex = sibling.ImageIndex;
                     icons.FolderSelectedImageIndex = sibling.SelectedImageIndex >= 0
                         ? sibling.SelectedImageIndex
                         : sibling.ImageIndex;
+                    foundNativeFolderIcon = true;
                     break;
                 }
+            }
+
+            // Registramos íconos propios para objetos/scripts y respaldo de carpeta si SSMS no tenía hermanos poblados.
+            if (TryEnsureFallbackIconsRegistered())
+            {
+                if (!foundNativeFolderIcon)
+                {
+                    icons.FolderImageKey = FolderIconKey;
+                    icons.FolderSelectedImageKey = FolderIconKey;
+                }
+                icons.ObjectImageKey = ObjectIconKey;
+                icons.ScriptImageKey = ScriptIconKey;
             }
 
             return icons;
         }
 
-        private void EnsureFallbackIconsRegistered()
+        private Color ResolveReadableTextColor(TreeNode serverNode)
         {
-            if (_objectExplorerTree == null || _objectExplorerTree.IsDisposed) return;
+            Color bg = _objectExplorerTree?.BackColor ?? SystemColors.Window;
+            bool isDarkBg = GetLuminance(bg) < 128.0;
 
-            if (_objectExplorerTree.ImageList == null)
+            // 1. Intentar tomar el ForeColor de una carpeta nativa hermana si contrasta con el fondo.
+            if (serverNode != null)
             {
-                _objectExplorerTree.ImageList = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(16, 16) };
+                foreach (TreeNode sibling in serverNode.Nodes)
+                {
+                    if (sibling.Tag is WorkspaceNodeTag) continue;
+                    if (HasGoodContrast(sibling.ForeColor, isDarkBg))
+                    {
+                        return sibling.ForeColor;
+                    }
+                }
+
+                if (HasGoodContrast(serverNode.ForeColor, isDarkBg))
+                {
+                    return serverNode.ForeColor;
+                }
             }
 
-            var images = _objectExplorerTree.ImageList.Images;
-            if (!images.ContainsKey(FolderIconKey))
+            // 2. ForeColor del TreeView si contrasta con el fondo.
+            if (_objectExplorerTree != null && HasGoodContrast(_objectExplorerTree.ForeColor, isDarkBg))
             {
-                images.Add(FolderIconKey, CreateFolderBitmap());
+                return _objectExplorerTree.ForeColor;
             }
-            if (!images.ContainsKey(ObjectIconKey))
+
+            // 3. Respaldo de alto contraste según tema Oscuro o Claro.
+            return isDarkBg ? Color.FromArgb(241, 241, 241) : Color.FromArgb(30, 30, 30);
+        }
+
+        private static bool HasGoodContrast(Color fore, bool isDarkBg)
+        {
+            if (fore.IsEmpty || fore.A == 0) return false;
+            double luma = GetLuminance(fore);
+            return isDarkBg ? luma >= 160.0 : luma <= 110.0;
+        }
+
+        private static double GetLuminance(Color c)
+        {
+            return (0.299 * c.R) + (0.587 * c.G) + (0.114 * c.B);
+        }
+
+        private bool TryEnsureFallbackIconsRegistered()
+        {
+            if (_objectExplorerTree == null || _objectExplorerTree.IsDisposed) return false;
+
+            try
             {
-                images.Add(ObjectIconKey, CreateDatabaseObjectBitmap());
+                if (_objectExplorerTree.ImageList == null)
+                {
+                    _objectExplorerTree.ImageList = new ImageList { ColorDepth = ColorDepth.Depth32Bit, ImageSize = new Size(16, 16) };
+                }
+
+                var images = _objectExplorerTree.ImageList.Images;
+                if (!images.ContainsKey(FolderIconKey))
+                {
+                    images.Add(FolderIconKey, CreateFolderBitmap());
+                }
+                if (!images.ContainsKey(ObjectIconKey))
+                {
+                    images.Add(ObjectIconKey, CreateDatabaseObjectBitmap());
+                }
+                if (!images.ContainsKey(ScriptIconKey))
+                {
+                    images.Add(ScriptIconKey, CreateSqlScriptBitmap());
+                }
+                return true;
             }
-            if (!images.ContainsKey(ScriptIconKey))
+            catch
             {
-                images.Add(ScriptIconKey, CreateSqlScriptBitmap());
+                return false;
             }
         }
 
@@ -560,18 +655,17 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
         private void OnTreeAfterExpand(object sender, TreeViewEventArgs e)
         {
+            if (_isRefreshing) return;
             if (e.Node?.Parent == null)
             {
-                _objectExplorerTree.BeginUpdate();
-                try
-                {
-                    EnsureWorkspacesRootNode(e.Node);
-                }
-                finally
-                {
-                    _objectExplorerTree.EndUpdate();
-                }
+                InjectWorkspacesIntoAllServerNodes(e.Node.Text);
             }
+        }
+
+        private void OnTreeColorsChanged(object sender, EventArgs e)
+        {
+            if (_isRefreshing) return;
+            InjectWorkspacesIntoAllServerNodes();
         }
 
         private void OnNodeDoubleClick(object sender, TreeNodeMouseClickEventArgs e)
@@ -611,6 +705,20 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 {
                     InjectWorkspacesIntoAllServerNodes(tag.ServerKey, expandFolderId: tag.FolderId);
                 });
+                if (tag.Kind == "Root")
+                {
+                    menu.Items.Add("Abrir carpeta en el Explorador...", null, (_, __) =>
+                    {
+                        try
+                        {
+                            Process.Start("explorer.exe", _workspaceManager.WorkspacesDirectory);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.Error("No se pudo abrir la carpeta de zonas de trabajo.", ex);
+                        }
+                    });
+                }
             }
             else if (tag.Kind == "Workspace")
             {
@@ -660,9 +768,14 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 expandWorkspaceId: e?.WorkspaceId,
                 expandFolderId: e?.FolderId);
 
-            if (_objectExplorerTree.InvokeRequired)
+            // Usamos BeginInvoke cuando el handle existe para permitir que menús contextuales o modales terminen de cerrarse antes de repintar el árbol.
+            if (_objectExplorerTree.IsHandleCreated)
             {
                 _objectExplorerTree.BeginInvoke(refreshAction);
+            }
+            else if (_objectExplorerTree.InvokeRequired)
+            {
+                _objectExplorerTree.Invoke(refreshAction);
             }
             else
             {
@@ -752,7 +865,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             TreeNode root = node;
             while (root.Parent != null) root = root.Parent;
-            string serverKey = root.Text;
+            string serverKey = AppDataPaths.NormalizeServerKey(root.Text);
 
             // Estrategia 1: URN / Context desde el nodo nativo de SSMS
             string urn = ExtractUrnFromNode(node);
@@ -901,6 +1014,8 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _objectExplorerTree.NodeMouseDoubleClick -= OnNodeDoubleClick;
                 _objectExplorerTree.NodeMouseClick -= OnNodeMouseClick;
                 _objectExplorerTree.ContextMenuStripChanged -= OnTreeContextMenuStripChanged;
+                _objectExplorerTree.BackColorChanged -= OnTreeColorsChanged;
+                _objectExplorerTree.ForeColorChanged -= OnTreeColorsChanged;
             }
         }
     }
