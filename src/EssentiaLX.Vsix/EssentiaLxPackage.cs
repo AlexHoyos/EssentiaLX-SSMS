@@ -31,8 +31,11 @@ namespace EssentiaLX.Vsix
         public FileLogger Logger { get; private set; }
         public SettingsRepository SettingsRepository { get; private set; }
         public TemplateRepository TemplateRepository { get; private set; }
+        public TrackingSessionRepository TrackingSessionRepository { get; private set; }
+        public ChangeTrackingService ChangeTrackingService { get; private set; }
         public WorkspaceManager WorkspaceManager { get; private set; }
         private ObjectExplorerBridge _oeBridge;
+        private TrackingCommands _trackingCommands;
 
         protected override async Task InitializeAsync(CancellationToken cancellationToken, IProgress<ServiceProgressData> progress)
         {
@@ -40,12 +43,15 @@ namespace EssentiaLX.Vsix
             Logger = new FileLogger(AppPaths);
             SettingsRepository = new SettingsRepository(AppPaths);
             TemplateRepository = new TemplateRepository(AppPaths);
+            TrackingSessionRepository = new TrackingSessionRepository(AppPaths);
+            ChangeTrackingService = new ChangeTrackingService(TrackingSessionRepository, Logger);
             WorkspaceManager = new WorkspaceManager(new WorkspaceRepository(AppPaths));
 
             await JoinableTaskFactory.SwitchToMainThreadAsync(cancellationToken);
 
             await GenerateScriptsCommand.InitializeAsync(this);
             await AddActiveScriptToWorkspaceCommand.InitializeAsync(this);
+            _trackingCommands = await TrackingCommands.InitializeAsync(this);
 
             _oeBridge = new ObjectExplorerBridge(
                 WorkspaceManager,
@@ -373,6 +379,7 @@ namespace EssentiaLX.Vsix
         {
             if (disposing)
             {
+                _trackingCommands?.Dispose();
                 _oeBridge?.Dispose();
             }
             base.Dispose(disposing);

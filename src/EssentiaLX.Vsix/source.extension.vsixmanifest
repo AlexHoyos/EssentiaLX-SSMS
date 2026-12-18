@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Id="EssentiaLX.SSMS.9e3d7b2a-4c12-4c7d-9f1a-22a1b8e9c001" Version="1.0.15" Language="es-MX" Publisher="EssentiaLX" />
+    <Identity Id="EssentiaLX.SSMS.9e3d7b2a-4c12-4c7d-9f1a-22a1b8e9c001" Version="1.0.16" Language="es-MX" Publisher="EssentiaLX" />
     <DisplayName>EssentiaLX-SSMS</DisplayName>
     <Description xml:space="preserve">Add-On para SQL Server Management Studio: Plantillas de Generar Scripts, filtros en INSERT/DELETE, Zonas de Trabajo en Object Explorer y navegación/referencias de variables T-SQL.</Description>
     <Tags>SSMS;SQL Server;T-SQL;Workspaces;Scripting;CodeLens</Tags>
