@@ -988,6 +988,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             if (menu.Items.Count > 0)
             {
+                ObjectExplorerBridge.ApplyThemeToContextMenu(menu, _tree?.BackColor ?? SystemColors.Window);
                 menu.Show(_resultsTree, e.Location);
             }
         }

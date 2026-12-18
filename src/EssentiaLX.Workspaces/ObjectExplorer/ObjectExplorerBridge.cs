@@ -928,6 +928,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             if (menu.Items.Count > 0)
             {
+                ApplyThemeToContextMenu(menu, _objectExplorerTree?.BackColor ?? SystemColors.Window);
                 menu.Show(_objectExplorerTree, e.Location);
             }
         }
@@ -1121,10 +1122,121 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     genScriptItem.Click += (_, __) => _onRequestGenerateScripts(info.ServerKey, info.Database);
                     menu.Items.Add(genScriptItem);
                 }
+
+                Color itemFore = ResolveReadableTextColor(targetNode?.Parent);
+                foreach (ToolStripItem injected in menu.Items)
+                {
+                    if (string.Equals(injected.Tag as string, NativeMenuItemTag, StringComparison.Ordinal))
+                    {
+                        ApplyForeColorRecursive(injected, itemFore);
+                    }
+                }
             }
             catch (Exception ex)
             {
                 _logger.Error("Error al inyectar opciones de EssentiaLX en menú contextual de Object Explorer.", ex);
+            }
+        }
+
+        internal static void ApplyThemeToContextMenu(ContextMenuStrip menu, Color treeBackColor)
+        {
+            if (menu == null) return;
+
+            bool isDark = GetLuminance(treeBackColor) < 128.0;
+            Color bg = isDark ? Color.FromArgb(45, 45, 48) : Color.FromArgb(246, 246, 246);
+            Color hoverBg = isDark ? Color.FromArgb(62, 62, 66) : Color.FromArgb(216, 230, 242);
+            Color border = isDark ? Color.FromArgb(72, 72, 76) : Color.FromArgb(204, 204, 204);
+            Color fg = isDark ? Color.FromArgb(241, 241, 241) : Color.FromArgb(30, 30, 30);
+
+            var renderer = new ThemedContextMenuRenderer(bg, hoverBg, border, fg);
+            menu.Renderer = renderer;
+            menu.BackColor = bg;
+            menu.ForeColor = fg;
+
+            foreach (ToolStripItem item in menu.Items)
+            {
+                ApplyMenuItemThemeRecursive(item, renderer, bg, fg);
+            }
+        }
+
+        private static void ApplyMenuItemThemeRecursive(ToolStripItem item, ToolStripRenderer renderer, Color bg, Color fg)
+        {
+            if (item == null) return;
+            item.ForeColor = fg;
+            item.BackColor = bg;
+
+            if (item is ToolStripMenuItem menuItem && menuItem.HasDropDownItems)
+            {
+                menuItem.DropDown.Renderer = renderer;
+                menuItem.DropDown.BackColor = bg;
+                menuItem.DropDown.ForeColor = fg;
+                foreach (ToolStripItem child in menuItem.DropDownItems)
+                {
+                    ApplyMenuItemThemeRecursive(child, renderer, bg, fg);
+                }
+            }
+        }
+
+        private static void ApplyForeColorRecursive(ToolStripItem item, Color fg)
+        {
+            if (item == null) return;
+            item.ForeColor = fg;
+            if (item is ToolStripMenuItem menuItem && menuItem.HasDropDownItems)
+            {
+                foreach (ToolStripItem child in menuItem.DropDownItems)
+                {
+                    ApplyForeColorRecursive(child, fg);
+                }
+            }
+        }
+
+        private sealed class ThemedMenuColorTable : ProfessionalColorTable
+        {
+            private readonly Color _bg;
+            private readonly Color _hoverBg;
+            private readonly Color _border;
+
+            public ThemedMenuColorTable(Color bg, Color hoverBg, Color border)
+            {
+                _bg = bg;
+                _hoverBg = hoverBg;
+                _border = border;
+                UseSystemColors = false;
+            }
+
+            public override Color ToolStripDropDownBackground => _bg;
+            public override Color ImageMarginGradientBegin => _bg;
+            public override Color ImageMarginGradientMiddle => _bg;
+            public override Color ImageMarginGradientEnd => _bg;
+            public override Color MenuBorder => _border;
+            public override Color MenuItemBorder => _hoverBg;
+            public override Color MenuItemSelected => _hoverBg;
+            public override Color MenuItemSelectedGradientBegin => _hoverBg;
+            public override Color MenuItemSelectedGradientEnd => _hoverBg;
+            public override Color SeparatorDark => _border;
+            public override Color SeparatorLight => _bg;
+        }
+
+        private sealed class ThemedContextMenuRenderer : ToolStripProfessionalRenderer
+        {
+            private readonly Color _fg;
+
+            public ThemedContextMenuRenderer(Color bg, Color hoverBg, Color border, Color fg)
+                : base(new ThemedMenuColorTable(bg, hoverBg, border))
+            {
+                _fg = fg;
+            }
+
+            protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)
+            {
+                e.TextColor = e.Item.Enabled ? _fg : Color.Gray;
+                base.OnRenderItemText(e);
+            }
+
+            protected override void OnRenderArrow(ToolStripArrowRenderEventArgs e)
+            {
+                e.ArrowColor = _fg;
+                base.OnRenderArrow(e);
             }
         }
 
