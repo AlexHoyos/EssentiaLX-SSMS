@@ -125,6 +125,7 @@ namespace EssentiaLX.Scripting.Services
                     {
                         Database = effectiveDb,
                         Schema = string.IsNullOrWhiteSpace(change.Schema) ? "dbo" : change.Schema.Trim(),
+                        ParentObjectName = (change.ParentObjectName ?? string.Empty).Trim(),
                         Name = change.Name.Trim(),
                         ObjectType = change.ObjectType
                     };
@@ -152,6 +153,10 @@ namespace EssentiaLX.Scripting.Services
                         _objectConnectionStrings[uniqueKey] = connectionString;
                     }
 
+                    bool isDdlOp = change.Operation == TrackedChangeOperation.Create
+                                   || change.Operation == TrackedChangeOperation.Alter
+                                   || change.Operation == TrackedChangeOperation.Drop;
+
                     if (change.ObjectType == TrackedObjectType.Table)
                     {
                         entry.ExecutedQueries.Add(new ExecutedTableQueryRecord
@@ -160,12 +165,36 @@ namespace EssentiaLX.Scripting.Services
                             Operation = change.Operation,
                             SqlText = change.StatementSql
                         });
+
+                        if (isDdlOp)
+                        {
+                            entry.HasDdlChanges = true;
+                            if (!entry.OriginalCaptured)
+                            {
+                                entry.OriginalCaptured = true;
+                                shouldCaptureOriginal = true;
+                            }
+                        }
                     }
-                    else if (!entry.OriginalCaptured)
+                    else
                     {
-                        // Marcamos inmediatamente para que si el mismo lote toca dos veces el mismo objeto, solo capturemos el original una vez.
-                        entry.OriginalCaptured = true;
-                        shouldCaptureOriginal = true;
+                        entry.HasDdlChanges = true;
+                        if (change.ObjectType == TrackedObjectType.Index)
+                        {
+                            entry.ExecutedQueries.Add(new ExecutedTableQueryRecord
+                            {
+                                ExecutedAtUtc = now,
+                                Operation = change.Operation,
+                                SqlText = change.StatementSql
+                            });
+                        }
+
+                        if (!entry.OriginalCaptured)
+                        {
+                            // Marcamos inmediatamente para que si el mismo lote toca dos veces el mismo objeto, solo capturemos el original una vez.
+                            entry.OriginalCaptured = true;
+                            shouldCaptureOriginal = true;
+                        }
                     }
                 }
 
@@ -175,13 +204,18 @@ namespace EssentiaLX.Scripting.Services
                         connectionString,
                         effectiveDb,
                         entry.Schema,
+                        entry.ParentObjectName,
                         entry.Name,
                         entry.ObjectType,
                         out bool existed);
 
+                    string displayTarget = string.IsNullOrWhiteSpace(entry.ParentObjectName)
+                        ? $"[{entry.Schema}].[{entry.Name}]"
+                        : $"[{entry.Schema}].[{entry.ParentObjectName}].[{entry.Name}]";
+
                     string finalBeforeText = existed
                         ? originalSql
-                        : $"-- El objeto [{entry.Schema}].[{entry.Name}] no existía en [{effectiveDb}] antes de esta sesión de seguimiento.";
+                        : $"-- El objeto {displayTarget} no existía en [{effectiveDb}] antes de esta sesión de seguimiento.";
 
                     lock (_sync)
                     {
@@ -235,7 +269,7 @@ namespace EssentiaLX.Scripting.Services
                 foreach (var entry in snapshotEntries)
                 {
                     if (ct.IsCancellationRequested) break;
-                    if (entry.ObjectType == TrackedObjectType.Table) continue;
+                    if (entry.ObjectType == TrackedObjectType.Table && !entry.HasDdlChanges) continue;
 
                     string key = entry.BuildUniqueKey();
                     string connStr = connCopy.TryGetValue(key, out string recordedConn) && !string.IsNullOrWhiteSpace(recordedConn)
@@ -246,14 +280,19 @@ namespace EssentiaLX.Scripting.Services
                         connStr,
                         entry.Database,
                         entry.Schema,
+                        entry.ParentObjectName,
                         entry.Name,
                         entry.ObjectType,
                         out bool existsNow);
 
+                    string displayTarget = string.IsNullOrWhiteSpace(entry.ParentObjectName)
+                        ? $"[{entry.Schema}].[{entry.Name}]"
+                        : $"[{entry.Schema}].[{entry.ParentObjectName}].[{entry.Name}]";
+
                     entry.ExistsAfterSession = existsNow;
                     afterScripts[key] = existsNow
                         ? currentSql
-                        : $"-- El objeto [{entry.Schema}].[{entry.Name}] no existe en [{entry.Database}] al finalizar la sesión (eliminado o no creado).";
+                        : $"-- El objeto {displayTarget} no existe en [{entry.Database}] al finalizar la sesión (eliminado o no creado).";
                 }
             }, ct);
 
@@ -298,6 +337,7 @@ namespace EssentiaLX.Scripting.Services
             string connectionString,
             string database,
             string schema,
+            string parentObjectName,
             string objectName,
             TrackedObjectType objectType,
             out bool exists)
@@ -319,6 +359,16 @@ namespace EssentiaLX.Scripting.Services
                 {
                     return QueryUserDefinedTypeDefinition(connectionString, database, schema, objectName, out exists);
                 }
+
+                if (objectType == TrackedObjectType.Table)
+                {
+                    return QueryTableDefinition(connectionString, database, schema, objectName, out exists);
+                }
+
+                if (objectType == TrackedObjectType.Index)
+                {
+                    return QueryIndexDefinition(connectionString, database, schema, parentObjectName, objectName, out exists);
+                }
             }
             catch (Exception ex)
             {
@@ -326,6 +376,260 @@ namespace EssentiaLX.Scripting.Services
             }
 
             return string.Empty;
+        }
+
+        private string QueryTableDefinition(
+            string connectionString,
+            string database,
+            string schema,
+            string tableName,
+            out bool exists)
+        {
+            exists = false;
+            const string checkTableSql = @"
+SELECT tb.object_id
+FROM sys.tables tb
+INNER JOIN sys.schemas s ON tb.schema_id = s.schema_id
+WHERE s.name = @Schema AND tb.name = @Table;";
+
+            var csb = new SqlConnectionStringBuilder(connectionString) { ConnectTimeout = 4 };
+            using (var conn = new SqlConnection(csb.ConnectionString))
+            {
+                conn.Open();
+                if (!string.IsNullOrWhiteSpace(database)) conn.ChangeDatabase(database);
+
+                using (var checkCmd = new SqlCommand(checkTableSql, conn) { CommandTimeout = 4 })
+                {
+                    checkCmd.Parameters.AddWithValue("@Schema", schema);
+                    checkCmd.Parameters.AddWithValue("@Table", tableName);
+                    object objId = checkCmd.ExecuteScalar();
+                    if (objId == null || objId == DBNull.Value)
+                    {
+                        return string.Empty;
+                    }
+                    exists = true;
+                }
+
+                try
+                {
+                    string smoDdl = _ddlGenerator.GenerateDdl(
+                        csb.ConnectionString,
+                        string.IsNullOrWhiteSpace(database) ? conn.Database : database,
+                        new ScriptObjectSelection { Schema = schema, Name = tableName, ObjectType = "Table" },
+                        new ScriptingOptions
+                        {
+                            ScriptCreate = true,
+                            ScriptIndexes = true,
+                            ScriptForeignKeys = true,
+                            BatchSeparator = "GO"
+                        },
+                        scriptDropOnly: false,
+                        scriptCreateOnly: true);
+
+                    if (!string.IsNullOrWhiteSpace(smoDdl))
+                    {
+                        return smoDdl.TrimEnd();
+                    }
+                }
+                catch
+                {
+                    // Respaldo mediante catálogo sys.columns.
+                }
+
+                const string colsSql = @"
+SELECT c.name,
+       st.name AS ColType,
+       c.max_length,
+       c.precision,
+       c.scale,
+       c.is_nullable,
+       c.is_identity
+FROM sys.columns c
+INNER JOIN sys.tables tb ON c.object_id = tb.object_id
+INNER JOIN sys.schemas s ON tb.schema_id = s.schema_id
+INNER JOIN sys.types st ON c.user_type_id = st.user_type_id
+WHERE s.name = @Schema AND tb.name = @Table
+ORDER BY c.column_id;";
+
+                var colLines = new List<string>();
+                using (var colCmd = new SqlCommand(colsSql, conn) { CommandTimeout = 4 })
+                {
+                    colCmd.Parameters.AddWithValue("@Schema", schema);
+                    colCmd.Parameters.AddWithValue("@Table", tableName);
+                    using (var r = colCmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            string cName = WhereClauseBuilder.QuoteIdentifier(r.GetString(0));
+                            string cType = FormatSqlTypeSpec(r.GetString(1), r.GetInt16(2), r.GetByte(3), r.GetByte(4));
+                            string idSpec = r.GetBoolean(6) ? " IDENTITY(1,1)" : string.Empty;
+                            string nullSpec = r.GetBoolean(5) ? "NULL" : "NOT NULL";
+                            colLines.Add($"    {cName} {cType}{idSpec} {nullSpec}");
+                        }
+                    }
+                }
+
+                string fullTable = $"{WhereClauseBuilder.QuoteIdentifier(schema)}.{WhereClauseBuilder.QuoteIdentifier(tableName)}";
+                return $"CREATE TABLE {fullTable}\r\n(\r\n{string.Join(",\r\n", colLines)}\r\n);";
+            }
+        }
+
+        private static string QueryIndexDefinition(
+            string connectionString,
+            string database,
+            string schema,
+            string parentObjectName,
+            string indexName,
+            out bool exists)
+        {
+            exists = false;
+            if (string.IsNullOrWhiteSpace(parentObjectName) || string.IsNullOrWhiteSpace(indexName))
+            {
+                return string.Empty;
+            }
+
+            bool isAllIndexes = string.Equals(indexName, "ALL", StringComparison.OrdinalIgnoreCase);
+            string indexMetaSql = @"
+SELECT i.index_id,
+       i.name,
+       i.type_desc,
+       i.is_unique,
+       i.is_disabled,
+       i.fill_factor,
+       i.has_filter,
+       i.filter_definition
+FROM sys.indexes i
+INNER JOIN sys.objects o ON i.object_id = o.object_id
+INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
+WHERE s.name = @Schema
+  AND o.name = @ParentName
+  AND i.type > 0
+  AND (@IsAll = 1 OR i.name = @IndexName)
+ORDER BY i.index_id;";
+
+            const string indexColsSql = @"
+SELECT c.name,
+       ic.is_descending_key,
+       ic.is_included_column
+FROM sys.index_columns ic
+INNER JOIN sys.objects o ON ic.object_id = o.object_id
+INNER JOIN sys.schemas s ON o.schema_id = s.schema_id
+INNER JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id
+WHERE s.name = @Schema
+  AND o.name = @ParentName
+  AND ic.index_id = @IndexId
+ORDER BY ic.is_included_column, ic.key_ordinal, ic.index_column_id;";
+
+            var csb = new SqlConnectionStringBuilder(connectionString) { ConnectTimeout = 4 };
+            using (var conn = new SqlConnection(csb.ConnectionString))
+            {
+                conn.Open();
+                if (!string.IsNullOrWhiteSpace(database)) conn.ChangeDatabase(database);
+
+                var indexRows = new List<(int IndexId, string Name, string TypeDesc, bool IsUnique, bool IsDisabled, byte FillFactor, bool HasFilter, string FilterDef)>();
+                using (var cmd = new SqlCommand(indexMetaSql, conn) { CommandTimeout = 4 })
+                {
+                    cmd.Parameters.AddWithValue("@Schema", schema);
+                    cmd.Parameters.AddWithValue("@ParentName", parentObjectName);
+                    cmd.Parameters.AddWithValue("@IsAll", isAllIndexes ? 1 : 0);
+                    cmd.Parameters.AddWithValue("@IndexName", indexName);
+
+                    using (var r = cmd.ExecuteReader())
+                    {
+                        while (r.Read())
+                        {
+                            indexRows.Add((
+                                r.GetInt32(0),
+                                r.IsDBNull(1) ? indexName : r.GetString(1),
+                                r.IsDBNull(2) ? "NONCLUSTERED" : r.GetString(2),
+                                r.GetBoolean(3),
+                                r.GetBoolean(4),
+                                r.GetByte(5),
+                                r.GetBoolean(6),
+                                r.IsDBNull(7) ? string.Empty : r.GetString(7)));
+                        }
+                    }
+                }
+
+                if (indexRows.Count == 0)
+                {
+                    return string.Empty;
+                }
+
+                exists = true;
+                string fullParent = $"{WhereClauseBuilder.QuoteIdentifier(schema)}.{WhereClauseBuilder.QuoteIdentifier(parentObjectName)}";
+                var scripts = new List<string>();
+
+                foreach (var idx in indexRows)
+                {
+                    var keyCols = new List<string>();
+                    var incCols = new List<string>();
+
+                    using (var colCmd = new SqlCommand(indexColsSql, conn) { CommandTimeout = 4 })
+                    {
+                        colCmd.Parameters.AddWithValue("@Schema", schema);
+                        colCmd.Parameters.AddWithValue("@ParentName", parentObjectName);
+                        colCmd.Parameters.AddWithValue("@IndexId", idx.IndexId);
+                        using (var cr = colCmd.ExecuteReader())
+                        {
+                            while (cr.Read())
+                            {
+                                string colName = WhereClauseBuilder.QuoteIdentifier(cr.GetString(0));
+                                bool isDesc = cr.GetBoolean(1);
+                                bool isIncluded = cr.GetBoolean(2);
+                                if (isIncluded)
+                                {
+                                    incCols.Add(colName);
+                                }
+                                else
+                                {
+                                    keyCols.Add(isDesc ? $"{colName} DESC" : $"{colName} ASC");
+                                }
+                            }
+                        }
+                    }
+
+                    var sb = new StringBuilder();
+                    if (idx.IsDisabled)
+                    {
+                        sb.AppendLine("/* ESTADO: DESHABILITADO (DISABLED) */");
+                    }
+
+                    string uniqueKw = idx.IsUnique ? "UNIQUE " : string.Empty;
+                    string quotedIdx = WhereClauseBuilder.QuoteIdentifier(idx.Name);
+
+                    if (idx.TypeDesc.IndexOf("COLUMNSTORE", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        string colsClause = keyCols.Count > 0 && idx.TypeDesc.IndexOf("NONCLUSTERED", StringComparison.OrdinalIgnoreCase) >= 0
+                            ? $" ({string.Join(", ", keyCols.Select(k => k.Replace(" ASC", "").Replace(" DESC", "")))})"
+                            : string.Empty;
+                        sb.Append($"CREATE {idx.TypeDesc} INDEX {quotedIdx} ON {fullParent}{colsClause}");
+                    }
+                    else
+                    {
+                        sb.Append($"CREATE {uniqueKw}{idx.TypeDesc} INDEX {quotedIdx} ON {fullParent} ({string.Join(", ", keyCols)})");
+                        if (incCols.Count > 0)
+                        {
+                            sb.Append($"\r\nINCLUDE ({string.Join(", ", incCols)})");
+                        }
+                    }
+
+                    if (idx.HasFilter && !string.IsNullOrWhiteSpace(idx.FilterDef))
+                    {
+                        sb.Append($"\r\nWHERE {idx.FilterDef}");
+                    }
+
+                    if (idx.FillFactor > 0)
+                    {
+                        sb.Append($"\r\nWITH (FILLFACTOR = {idx.FillFactor})");
+                    }
+
+                    sb.Append(';');
+                    scripts.Add(sb.ToString());
+                }
+
+                return string.Join("\r\nGO\r\n\r\n", scripts);
+            }
         }
 
         private static string QueryProgrammableDefinition(

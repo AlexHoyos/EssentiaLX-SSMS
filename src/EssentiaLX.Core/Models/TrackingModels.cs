@@ -7,6 +7,7 @@ namespace EssentiaLX.Core.Models
     public enum TrackedObjectType
     {
         Table,
+        Index,
         StoredProcedure,
         Function,
         DataType
@@ -33,17 +34,19 @@ namespace EssentiaLX.Core.Models
     {
         public string Database { get; set; } = string.Empty;
         public string Schema { get; set; } = "dbo";
+        public string ParentObjectName { get; set; } = string.Empty;
         public string Name { get; set; } = string.Empty;
         public TrackedObjectType ObjectType { get; set; }
         public List<TrackedChangeOperation> Operations { get; set; } = new List<TrackedChangeOperation>();
         public DateTime FirstTouchedAtUtc { get; set; } = DateTime.UtcNow;
         public DateTime LastTouchedAtUtc { get; set; } = DateTime.UtcNow;
 
-        // Para tablas (DML: INSERT / UPDATE / DELETE)
+        // Queries ejecutados sobre la tabla (DML: INSERT/UPDATE/DELETE y DDL: CREATE/ALTER/DROP)
         public List<ExecutedTableQueryRecord> ExecutedQueries { get; set; } = new List<ExecutedTableQueryRecord>();
         public string QueriesRelativeFile { get; set; } = string.Empty;
 
-        // Para objetos programables / tipos (SP, Function, DataType)
+        // Snapshots Original (antes del 1er cambio DDL) y Actual (al detener sesión)
+        public bool HasDdlChanges { get; set; }
         public bool OriginalCaptured { get; set; }
         public bool ExistedBeforeSession { get; set; }
         public bool ExistsAfterSession { get; set; }
@@ -52,15 +55,33 @@ namespace EssentiaLX.Core.Models
 
         public string BuildUniqueKey()
         {
-            return $"{(Database ?? string.Empty).Trim()}|{ObjectType}|{(Schema ?? "dbo").Trim()}.{(Name ?? string.Empty).Trim()}";
+            string db = (Database ?? string.Empty).Trim();
+            string schema = (Schema ?? "dbo").Trim();
+            string parent = (ParentObjectName ?? string.Empty).Trim();
+            string name = (Name ?? string.Empty).Trim();
+
+            return string.IsNullOrEmpty(parent)
+                ? $"{db}|{ObjectType}|{schema}.{name}"
+                : $"{db}|{ObjectType}|{schema}.{parent}.{name}";
         }
 
         public string DisplayName
         {
             get
             {
-                string obj = string.IsNullOrWhiteSpace(Schema) ? Name : $"{Schema}.{Name}";
-                return string.IsNullOrWhiteSpace(Database) ? obj : $"{obj} [{Database}]";
+                string qualified;
+                if (!string.IsNullOrWhiteSpace(ParentObjectName))
+                {
+                    qualified = string.IsNullOrWhiteSpace(Schema)
+                        ? $"{ParentObjectName}.{Name}"
+                        : $"{Schema}.{ParentObjectName}.{Name}";
+                }
+                else
+                {
+                    qualified = string.IsNullOrWhiteSpace(Schema) ? Name : $"{Schema}.{Name}";
+                }
+
+                return string.IsNullOrWhiteSpace(Database) ? qualified : $"{qualified} [{Database}]";
             }
         }
 
@@ -71,6 +92,7 @@ namespace EssentiaLX.Core.Models
                 switch (ObjectType)
                 {
                     case TrackedObjectType.Table: return "Tabla";
+                    case TrackedObjectType.Index: return "Índice";
                     case TrackedObjectType.StoredProcedure: return "Procedimiento almacenado";
                     case TrackedObjectType.Function: return "Función";
                     case TrackedObjectType.DataType: return "Tipo de dato";

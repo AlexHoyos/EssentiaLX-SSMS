@@ -180,18 +180,18 @@ namespace EssentiaLX.Vsix.UI
 
         private void OnAffectedObjectSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            RenderSelectedObjectDetail();
+            RenderSelectedObjectDetail(resetSelectedTab: true);
         }
 
         private void OnDmlFilterChanged(object sender, SelectionChangedEventArgs e)
         {
-            if (TableQueriesPanel != null && TableQueriesPanel.Visibility == Visibility.Visible)
+            if (ObjectDetailContainer != null && ObjectDetailContainer.Visibility == Visibility.Visible)
             {
-                RenderSelectedObjectDetail();
+                RenderSelectedObjectDetail(resetSelectedTab: false);
             }
         }
 
-        private void RenderSelectedObjectDetail()
+        private void RenderSelectedObjectDetail(bool resetSelectedTab)
         {
             if (!(SessionsCombo.SelectedItem is TrackingSessionManifest session) ||
                 !(AffectedObjectsGrid.SelectedItem is TrackedObjectEntry entry))
@@ -200,29 +200,62 @@ namespace EssentiaLX.Vsix.UI
                 return;
             }
 
-            if (entry.ObjectType == TrackedObjectType.Table)
+            EmptyDetailPanel.Visibility = Visibility.Collapsed;
+            ObjectDetailContainer.Visibility = Visibility.Visible;
+            DetailObjectHeaderText.Text = $"{entry.DisplayTypeEs}: {entry.DisplayName}";
+
+            bool hasQueries = entry.ObjectType == TrackedObjectType.Table
+                              || (entry.ExecutedQueries != null && entry.ExecutedQueries.Count > 0)
+                              || !string.IsNullOrWhiteSpace(entry.QueriesRelativeFile);
+
+            bool hasDiff = entry.ObjectType != TrackedObjectType.Table
+                           || entry.HasDdlChanges
+                           || !string.IsNullOrWhiteSpace(entry.BeforeScriptRelativeFile)
+                           || !string.IsNullOrWhiteSpace(entry.AfterScriptRelativeFile);
+
+            QueriesTab.Visibility = hasQueries ? Visibility.Visible : Visibility.Collapsed;
+            DiffTab.Visibility = hasDiff ? Visibility.Visible : Visibility.Collapsed;
+            SideBySideTab.Visibility = hasDiff ? Visibility.Visible : Visibility.Collapsed;
+
+            if (hasQueries)
             {
-                ShowTableQueriesDetail(session, entry);
+                PopulateQueriesTab(session, entry);
+            }
+
+            if (hasDiff)
+            {
+                PopulateDiffTabs(session, entry);
             }
             else
             {
-                ShowProgrammableDiffDetail(session, entry);
+                DiffSummaryBadge.Text = string.Empty;
+            }
+
+            if (resetSelectedTab)
+            {
+                if (entry.ObjectType == TrackedObjectType.Table && !hasDiff)
+                {
+                    DetailTabControl.SelectedItem = QueriesTab;
+                }
+                else if (hasDiff)
+                {
+                    DetailTabControl.SelectedItem = DiffTab;
+                }
+                else
+                {
+                    DetailTabControl.SelectedItem = QueriesTab;
+                }
             }
         }
 
         private void ShowEmptyDetail()
         {
             EmptyDetailPanel.Visibility = Visibility.Visible;
-            TableQueriesPanel.Visibility = Visibility.Collapsed;
-            ObjectDiffPanel.Visibility = Visibility.Collapsed;
+            ObjectDetailContainer.Visibility = Visibility.Collapsed;
         }
 
-        private void ShowTableQueriesDetail(TrackingSessionManifest session, TrackedObjectEntry entry)
+        private void PopulateQueriesTab(TrackingSessionManifest session, TrackedObjectEntry entry)
         {
-            EmptyDetailPanel.Visibility = Visibility.Collapsed;
-            ObjectDiffPanel.Visibility = Visibility.Collapsed;
-            TableQueriesPanel.Visibility = Visibility.Visible;
-
             string filterText = (DmlFilterCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "Todas";
             var allQueries = entry.ExecutedQueries ?? new List<ExecutedTableQueryRecord>();
 
@@ -234,7 +267,7 @@ namespace EssentiaLX.Vsix.UI
             }
 
             var list = filtered.ToList();
-            TableQueriesHeaderText.Text = $"Queries ejecutados en {entry.DisplayName} ({list.Count} de {allQueries.Count})";
+            TableQueriesHeaderText.Text = $"Queries ejecutados ({list.Count} de {allQueries.Count})";
 
             if (allQueries.Count == 0)
             {
@@ -257,12 +290,8 @@ namespace EssentiaLX.Vsix.UI
                 : sb.ToString().TrimEnd();
         }
 
-        private void ShowProgrammableDiffDetail(TrackingSessionManifest session, TrackedObjectEntry entry)
+        private void PopulateDiffTabs(TrackingSessionManifest session, TrackedObjectEntry entry)
         {
-            EmptyDetailPanel.Visibility = Visibility.Collapsed;
-            TableQueriesPanel.Visibility = Visibility.Collapsed;
-            ObjectDiffPanel.Visibility = Visibility.Visible;
-
             string beforeSql = _repository.ReadBeforeScript(session, entry);
             string afterSql = _repository.ReadAfterScript(session, entry);
 
@@ -273,9 +302,8 @@ namespace EssentiaLX.Vsix.UI
             int added = diffLines.Count(l => l.Kind == DiffLineKind.Added);
             int removed = diffLines.Count(l => l.Kind == DiffLineKind.Removed);
 
-            DiffObjectHeaderText.Text = $"{entry.DisplayTypeEs}: {entry.DisplayName}";
             DiffSummaryBadge.Text = added == 0 && removed == 0
-                ? "Sin diferencias detectadas"
+                ? "Sin diferencias DDL detectadas"
                 : $"+{added} agregada(s)  /  -{removed} eliminada(s)";
 
             DiffLinesList.ItemsSource = diffLines.Select(DiffLineViewModel.FromDiffLine).ToList();

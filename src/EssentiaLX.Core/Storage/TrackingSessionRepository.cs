@@ -54,17 +54,16 @@ namespace EssentiaLX.Core.Storage
                 string key = entry.BuildUniqueKey();
                 string safeFileBase = BuildObjectScriptFileName(entry);
 
-                if (entry.ObjectType == TrackedObjectType.Table)
+                if (entry.ExecutedQueries != null && entry.ExecutedQueries.Count > 0)
                 {
-                    if (entry.ExecutedQueries != null && entry.ExecutedQueries.Count > 0)
-                    {
-                        string rel = Path.Combine("queries", safeFileBase);
-                        entry.QueriesRelativeFile = rel;
-                        string fullPath = Path.Combine(sessionDir, rel);
-                        File.WriteAllText(fullPath, FormatTableQueriesFile(entry), Utf8WithBom);
-                    }
+                    string rel = Path.Combine("queries", safeFileBase);
+                    entry.QueriesRelativeFile = rel;
+                    string fullPath = Path.Combine(sessionDir, rel);
+                    File.WriteAllText(fullPath, FormatTableQueriesFile(entry), Utf8WithBom);
                 }
-                else
+
+                bool hasBeforeAfter = entry.ObjectType != TrackedObjectType.Table || entry.HasDdlChanges;
+                if (hasBeforeAfter)
                 {
                     string beforeRel = Path.Combine("before", safeFileBase);
                     string afterRel = Path.Combine("after", safeFileBase);
@@ -202,8 +201,11 @@ namespace EssentiaLX.Core.Storage
         {
             string dbPart = string.IsNullOrWhiteSpace(entry.Database) ? "default" : AppDataPaths.SanitizeSafeFileName(entry.Database);
             string schemaPart = string.IsNullOrWhiteSpace(entry.Schema) ? "dbo" : AppDataPaths.SanitizeSafeFileName(entry.Schema);
+            string parentPart = string.IsNullOrWhiteSpace(entry.ParentObjectName)
+                ? string.Empty
+                : AppDataPaths.SanitizeSafeFileName(entry.ParentObjectName) + ".";
             string namePart = AppDataPaths.SanitizeSafeFileName(entry.Name);
-            return $"{dbPart}.{schemaPart}.{namePart}_{entry.ObjectType}.sql";
+            return $"{dbPart}.{schemaPart}.{parentPart}{namePart}_{entry.ObjectType}.sql";
         }
 
         public static string FormatTableQueriesFile(TrackedObjectEntry entry)

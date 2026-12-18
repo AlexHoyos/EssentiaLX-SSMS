@@ -11,6 +11,7 @@ namespace EssentiaLX.Core.Analysis
     {
         public string Database { get; set; } = string.Empty;
         public string Schema { get; set; } = "dbo";
+        public string ParentObjectName { get; set; } = string.Empty;
         public string Name { get; set; } = string.Empty;
         public TrackedObjectType ObjectType { get; set; }
         public TrackedChangeOperation Operation { get; set; }
@@ -33,7 +34,11 @@ namespace EssentiaLX.Core.Analysis
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex FallbackDdlRegex = new Regex(
-            @"\b(?<op>CREATE\s+OR\s+ALTER|CREATE|ALTER|DROP)\s+(?<kind>PROC(?:EDURE)?|FUNCTION|TYPE)\s+(?:IF\s+EXISTS\s+)?(?:\[?(?<schema>[A-Za-z0-9_]+)\]?\.)?\[?(?<name>[A-Za-z0-9_]+)\]?",
+            @"\b(?<op>CREATE\s+OR\s+ALTER|CREATE|ALTER|DROP)\s+(?<kind>PROC(?:EDURE)?|FUNCTION|TYPE|TABLE)\s+(?:IF\s+EXISTS\s+)?(?:\[?(?<schema>[A-Za-z0-9_]+)\]?\.)?\[?(?<name>[A-Za-z0-9_]+)\]?",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        private static readonly Regex FallbackIndexRegex = new Regex(
+            @"\b(?<op>CREATE(?:\s+UNIQUE)?(?:\s+(?:CLUSTERED|NONCLUSTERED))?|ALTER|DROP)\s+INDEX\s+(?:IF\s+EXISTS\s+)?\[?(?<idx>[A-Za-z0-9_]+)\]?\s+ON\s+(?:\[?(?<schema>[A-Za-z0-9_]+)\]?\.)?\[?(?<table>[A-Za-z0-9_]+)\]?",
             RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
         private static readonly Regex FallbackDmlRegex = new Regex(
@@ -118,7 +123,9 @@ namespace EssentiaLX.Core.Analysis
                 string rawKind = m.Groups["kind"].Value.ToUpperInvariant();
                 TrackedObjectType objType = rawKind.StartsWith("PROC", StringComparison.Ordinal)
                     ? TrackedObjectType.StoredProcedure
-                    : (rawKind == "FUNCTION" ? TrackedObjectType.Function : TrackedObjectType.DataType);
+                    : (rawKind == "FUNCTION"
+                        ? TrackedObjectType.Function
+                        : (rawKind == "TABLE" ? TrackedObjectType.Table : TrackedObjectType.DataType));
 
                 output.Add(new DetectedSqlChange
                 {
@@ -126,6 +133,34 @@ namespace EssentiaLX.Core.Analysis
                     Schema = schema,
                     Name = name,
                     ObjectType = objType,
+                    Operation = op,
+                    StatementSql = batchText.Trim()
+                });
+            }
+
+            foreach (Match m in FallbackIndexRegex.Matches(batchText))
+            {
+                string idxName = m.Groups["idx"].Value.Trim();
+                string tblName = m.Groups["table"].Value.Trim();
+                if (string.IsNullOrWhiteSpace(idxName) || string.IsNullOrWhiteSpace(tblName) || tblName.StartsWith("#", StringComparison.Ordinal))
+                    continue;
+
+                string schema = m.Groups["schema"].Success && !string.IsNullOrWhiteSpace(m.Groups["schema"].Value)
+                    ? m.Groups["schema"].Value.Trim()
+                    : "dbo";
+
+                string rawOp = m.Groups["op"].Value.ToUpperInvariant();
+                TrackedChangeOperation op = rawOp.Contains("DROP")
+                    ? TrackedChangeOperation.Drop
+                    : (rawOp.Contains("ALTER") ? TrackedChangeOperation.Alter : TrackedChangeOperation.Create);
+
+                output.Add(new DetectedSqlChange
+                {
+                    Database = currentDatabase,
+                    Schema = schema,
+                    ParentObjectName = tblName,
+                    Name = idxName,
+                    ObjectType = TrackedObjectType.Index,
                     Operation = op,
                     StatementSql = batchText.Trim()
                 });
@@ -285,6 +320,93 @@ namespace EssentiaLX.Core.Analysis
                 AddDdlObject(node.Name, TrackedObjectType.DataType, TrackedChangeOperation.Drop, node);
             }
 
+            // --- DDL sobre Tablas (CREATE, ALTER, DROP TABLE) ---
+            public override void ExplicitVisit(CreateTableStatement node)
+            {
+                AddDdlObject(node.SchemaObjectName, TrackedObjectType.Table, TrackedChangeOperation.Create, node);
+            }
+
+            public override void Visit(AlterTableStatement node)
+            {
+                AddDdlObject(node.SchemaObjectName, TrackedObjectType.Table, TrackedChangeOperation.Alter, node);
+            }
+
+            public override void ExplicitVisit(DropTableStatement node)
+            {
+                if (node.Objects != null)
+                {
+                    foreach (var obj in node.Objects)
+                    {
+                        AddDdlObject(obj, TrackedObjectType.Table, TrackedChangeOperation.Drop, node);
+                    }
+                }
+            }
+
+            // --- DDL sobre Índices (CREATE, ALTER, DROP INDEX) ---
+            public override void ExplicitVisit(CreateIndexStatement node)
+            {
+                AddIndexChange(node.Name?.Value, node.OnName, TrackedChangeOperation.Create, node);
+            }
+
+            public override void ExplicitVisit(CreateColumnStoreIndexStatement node)
+            {
+                AddIndexChange(node.Name?.Value, node.OnName, TrackedChangeOperation.Create, node);
+            }
+
+            public override void ExplicitVisit(CreateXmlIndexStatement node)
+            {
+                AddIndexChange(node.Name?.Value, node.OnName, TrackedChangeOperation.Create, node);
+            }
+
+            public override void ExplicitVisit(CreateSpatialIndexStatement node)
+            {
+                AddIndexChange(node.Name?.Value, node.Object, TrackedChangeOperation.Create, node);
+            }
+
+            public override void ExplicitVisit(AlterIndexStatement node)
+            {
+                string indexName = node.All ? "ALL" : node.Name?.Value;
+                AddIndexChange(indexName, node.OnName, TrackedChangeOperation.Alter, node);
+            }
+
+            public override void ExplicitVisit(DropIndexStatement node)
+            {
+                if (node.DropIndexClauses == null) return;
+                foreach (var clause in node.DropIndexClauses)
+                {
+                    if (clause is DropIndexClause modern)
+                    {
+                        AddIndexChange(modern.Index?.Value, modern.Object, TrackedChangeOperation.Drop, node);
+                    }
+                    else if (clause is BackwardsCompatibleDropIndexClause legacy && legacy.Index != null)
+                    {
+                        var ids = legacy.Index.Identifiers;
+                        if (ids != null && ids.Count >= 2)
+                        {
+                            string idxName = ids[ids.Count - 1].Value;
+                            string tblName = ids[ids.Count - 2].Value;
+                            string schema = ids.Count >= 3 ? ids[ids.Count - 3].Value : "dbo";
+                            string db = ids.Count >= 4 ? ids[ids.Count - 4].Value : CurrentDatabase;
+
+                            if (!string.IsNullOrWhiteSpace(idxName) && !string.IsNullOrWhiteSpace(tblName) &&
+                                !tblName.StartsWith("#", StringComparison.Ordinal))
+                            {
+                                Changes.Add(new DetectedSqlChange
+                                {
+                                    Database = db,
+                                    Schema = schema,
+                                    ParentObjectName = tblName,
+                                    Name = idxName,
+                                    ObjectType = TrackedObjectType.Index,
+                                    Operation = TrackedChangeOperation.Drop,
+                                    StatementSql = ExtractText(node)
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+
             // --- DML sobre Tablas (INSERT, UPDATE, DELETE) ---
             public override void ExplicitVisit(InsertStatement node)
             {
@@ -347,6 +469,32 @@ namespace EssentiaLX.Core.Analysis
                     Schema = schema,
                     Name = name,
                     ObjectType = type,
+                    Operation = op,
+                    StatementSql = ExtractText(statement)
+                });
+            }
+
+            private void AddIndexChange(string indexName, SchemaObjectName targetTable, TrackedChangeOperation op, TSqlFragment statement)
+            {
+                if (string.IsNullOrWhiteSpace(indexName) || targetTable?.BaseIdentifier == null) return;
+
+                string parentTable = targetTable.BaseIdentifier.Value;
+                if (string.IsNullOrWhiteSpace(parentTable) || parentTable.StartsWith("#", StringComparison.Ordinal)) return;
+
+                string db = targetTable.DatabaseIdentifier != null && !string.IsNullOrWhiteSpace(targetTable.DatabaseIdentifier.Value)
+                    ? targetTable.DatabaseIdentifier.Value
+                    : CurrentDatabase;
+                string schema = targetTable.SchemaIdentifier != null && !string.IsNullOrWhiteSpace(targetTable.SchemaIdentifier.Value)
+                    ? targetTable.SchemaIdentifier.Value
+                    : "dbo";
+
+                Changes.Add(new DetectedSqlChange
+                {
+                    Database = db,
+                    Schema = schema,
+                    ParentObjectName = parentTable,
+                    Name = indexName,
+                    ObjectType = TrackedObjectType.Index,
                     Operation = op,
                     StatementSql = ExtractText(statement)
                 });

@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="EssentiaLX-SSMS — Consulta de Sesiones de Seguimiento (Tracking)"
-        Width="1120" Height="700" WindowStartupLocation="CenterScreen">
+        Width="1140" Height="710" WindowStartupLocation="CenterScreen">
     <Grid Margin="12">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -20,10 +20,10 @@
             <Button Content="Eliminar sesión" Click="OnDeleteSessionClick" Padding="10,4"/>
         </DockPanel>
 
-        <!-- Cuerpo principal dividido: Objetos afectados (izq) | Detalle DML o Diff (der) -->
+        <!-- Cuerpo principal dividido: Objetos afectados (izq) | Detalle Queries y Diff (der) -->
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="380" MinWidth="260"/>
+                <ColumnDefinition Width="390" MinWidth="260"/>
                 <ColumnDefinition Width="6"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
@@ -42,9 +42,9 @@
                           CanUserAddRows="False" IsReadOnly="True" SelectionMode="Single"
                           SelectionChanged="OnAffectedObjectSelectionChanged">
                     <DataGrid.Columns>
-                        <DataGridTextColumn Header="Tipo" Binding="{Binding DisplayTypeEs}" Width="135"/>
+                        <DataGridTextColumn Header="Tipo" Binding="{Binding DisplayTypeEs}" Width="125"/>
                         <DataGridTextColumn Header="Objeto" Binding="{Binding DisplayName}" Width="*"/>
-                        <DataGridTextColumn Header="Operación" Binding="{Binding OperationsSummary}" Width="95"/>
+                        <DataGridTextColumn Header="Operación" Binding="{Binding OperationsSummary}" Width="105"/>
                     </DataGrid.Columns>
                 </DataGrid>
             </Grid>
@@ -55,38 +55,13 @@
             <Grid Grid.Column="2" Margin="6,0,0,0">
                 <!-- Mensaje vacío inicial -->
                 <Border x:Name="EmptyDetailPanel" BorderBrush="#CCCCCC" BorderThickness="1" Padding="16">
-                    <TextBlock Text="Selecciona una sesión y un objeto afectado de la lista izquierda para consultar los queries DML ejecutados (tablas) o comparar las diferencias entre el objeto original y el actual."
+                    <TextBlock Text="Selecciona una sesión y un objeto afectado de la lista izquierda para consultar los queries ejecutados o comparar las diferencias entre el objeto original y el actual."
                                VerticalAlignment="Center" HorizontalAlignment="Center"
-                               TextAlignment="Center" TextWrapping="Wrap" Foreground="Gray" MaxWidth="420"/>
+                               TextAlignment="Center" TextWrapping="Wrap" Foreground="Gray" MaxWidth="430"/>
                 </Border>
 
-                <!-- Vista para Tablas: Queries DML ejecutados (INSERT / UPDATE / DELETE) -->
-                <Grid x:Name="TableQueriesPanel" Visibility="Collapsed">
-                    <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/>
-                        <RowDefinition Height="*"/>
-                    </Grid.RowDefinitions>
-
-                    <DockPanel Grid.Row="0" Margin="0,0,0,6">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <TextBlock Text="Filtrar operación:" VerticalAlignment="Center" Margin="0,0,6,0"/>
-                            <ComboBox x:Name="DmlFilterCombo" Width="120" SelectedIndex="0" SelectionChanged="OnDmlFilterChanged">
-                                <ComboBoxItem Content="Todas"/>
-                                <ComboBoxItem Content="INSERT"/>
-                                <ComboBoxItem Content="UPDATE"/>
-                                <ComboBoxItem Content="DELETE"/>
-                            </ComboBox>
-                        </StackPanel>
-                        <TextBlock x:Name="TableQueriesHeaderText" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                    </DockPanel>
-
-                    <TextBox x:Name="TableQueriesTextBox" Grid.Row="1" IsReadOnly="True"
-                             FontFamily="Consolas" FontSize="12.5"
-                             VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
-                </Grid>
-
-                <!-- Vista para SPs, Funciones y Tipos de datos: Diff Original vs Actual -->
-                <Grid x:Name="ObjectDiffPanel" Visibility="Collapsed">
+                <!-- Contenedor de detalle unificado (Queries + Diferencias DDL) -->
+                <Grid x:Name="ObjectDetailContainer" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
@@ -94,11 +69,42 @@
 
                     <DockPanel Grid.Row="0" Margin="0,0,0,6">
                         <TextBlock x:Name="DiffSummaryBadge" DockPanel.Dock="Right" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="DiffObjectHeaderText" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="DetailObjectHeaderText" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </DockPanel>
 
-                    <TabControl Grid.Row="1">
-                        <TabItem Header="Diferencias (Original vs Actual)">
+                    <TabControl x:Name="DetailTabControl" Grid.Row="1">
+                        <!-- Pestaña 1: Queries Ejecutados (Tablas DML/DDL e Índices) -->
+                        <TabItem x:Name="QueriesTab" Header="Queries Ejecutados">
+                            <Grid Margin="6">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="*"/>
+                                </Grid.RowDefinitions>
+
+                                <DockPanel Grid.Row="0" Margin="0,0,0,6">
+                                    <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                        <TextBlock Text="Filtrar operación:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <ComboBox x:Name="DmlFilterCombo" Width="120" SelectedIndex="0" SelectionChanged="OnDmlFilterChanged">
+                                            <ComboBoxItem Content="Todas"/>
+                                            <ComboBoxItem Content="INSERT"/>
+                                            <ComboBoxItem Content="UPDATE"/>
+                                            <ComboBoxItem Content="DELETE"/>
+                                            <ComboBoxItem Content="CREATE"/>
+                                            <ComboBoxItem Content="ALTER"/>
+                                            <ComboBoxItem Content="DROP"/>
+                                        </ComboBox>
+                                    </StackPanel>
+                                    <TextBlock x:Name="TableQueriesHeaderText" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </DockPanel>
+
+                                <TextBox x:Name="TableQueriesTextBox" Grid.Row="1" IsReadOnly="True"
+                                         FontFamily="Consolas" FontSize="12.5"
+                                         VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"/>
+                            </Grid>
+                        </TabItem>
+
+                        <!-- Pestaña 2: Diferencias Línea por Línea (SPs, Funciones, Tipos, Índices y Tablas con DDL) -->
+                        <TabItem x:Name="DiffTab" Header="Diferencias (Original vs Actual)">
                             <ListBox x:Name="DiffLinesList" FontFamily="Consolas" FontSize="12.5"
                                      HorizontalContentAlignment="Stretch"
                                      ScrollViewer.HorizontalScrollBarVisibility="Auto"
@@ -133,7 +139,8 @@
                             </ListBox>
                         </TabItem>
 
-                        <TabItem Header="Lado a Lado (Original | Actual)">
+                        <!-- Pestaña 3: Comparación Lado a Lado -->
+                        <TabItem x:Name="SideBySideTab" Header="Lado a Lado (Original | Actual)">
                             <Grid Margin="4">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*"/>

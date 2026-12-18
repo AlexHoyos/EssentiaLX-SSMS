@@ -131,5 +131,68 @@ DELETE FROM CteBajas;
             Assert.Contains(diff, l => l.Kind == DiffLineKind.Added && l.Text.Contains("SELECT 3;"));
             Assert.Contains(diff, l => l.Kind == DiffLineKind.Unchanged && l.Text == "BEGIN");
         }
+
+        [Fact]
+        public async Task AnalyzerAndService_TrackTableDdlAndIndexes_DeduplicatingProperly()
+        {
+            const string sql = @"
+USE [DB_Inventario];
+GO
+CREATE TABLE dbo.Almacenes (AlmacenId INT PRIMARY KEY, Nombre NVARCHAR(100));
+ALTER TABLE dbo.Almacenes ADD Activo BIT NOT NULL DEFAULT(1);
+INSERT INTO dbo.Almacenes (AlmacenId, Nombre) VALUES (1, N'Central');
+CREATE NONCLUSTERED INDEX IX_Almacenes_Nombre ON dbo.Almacenes (Nombre) INCLUDE (Activo);
+ALTER INDEX IX_Almacenes_Nombre ON dbo.Almacenes REBUILD;
+DROP INDEX IX_Almacenes_Nombre ON dbo.Almacenes;
+DROP TABLE IF EXISTS dbo.AlmacenesObsoletos;
+CREATE TABLE #TempIgnorada (Id INT);
+";
+
+            string tempDir = Path.Combine(Path.GetTempPath(), "EssentiaLX_TrackDdlIdx_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var paths = new AppDataPaths(tempDir);
+                var repo = new TrackingSessionRepository(paths);
+                var service = new ChangeTrackingService(repo);
+
+                service.StartSession("LOCAL\\SQLEXPRESS");
+                service.RecordBeforeExecution(sql, null, "master");
+
+                // Objetos únicos esperados:
+                // 1) Tabla dbo.Almacenes (CREATE, ALTER, INSERT)
+                // 2) Tabla dbo.AlmacenesObsoletos (DROP)
+                // 3) Índice dbo.Almacenes.IX_Almacenes_Nombre (CREATE, ALTER, DROP)
+                Assert.Equal(3, service.ActiveAffectedObjectCount);
+
+                var pending = await service.StopAndCaptureAfterStateAsync(null);
+                Assert.NotNull(pending);
+                Assert.Equal(3, pending.AffectedObjects.Count);
+
+                var almacenes = pending.AffectedObjects.Single(o => o.ObjectType == TrackedObjectType.Table && o.Name == "Almacenes");
+                Assert.True(almacenes.HasDdlChanges);
+                Assert.True(almacenes.OriginalCaptured);
+                Assert.Equal(3, almacenes.ExecutedQueries.Count);
+                Assert.Contains(TrackedChangeOperation.Create, almacenes.Operations);
+                Assert.Contains(TrackedChangeOperation.Alter, almacenes.Operations);
+                Assert.Contains(TrackedChangeOperation.Insert, almacenes.Operations);
+
+                var idx = pending.AffectedObjects.Single(o => o.ObjectType == TrackedObjectType.Index);
+                Assert.Equal("IX_Almacenes_Nombre", idx.Name);
+                Assert.Equal("Almacenes", idx.ParentObjectName);
+                Assert.Contains("dbo.Almacenes.IX_Almacenes_Nombre", idx.DisplayName);
+                Assert.Contains(TrackedChangeOperation.Create, idx.Operations);
+                Assert.Contains(TrackedChangeOperation.Alter, idx.Operations);
+                Assert.Contains(TrackedChangeOperation.Drop, idx.Operations);
+
+                string savedFolder = service.PersistPendingSession(pending, "DDL Tablas e Indices");
+                Assert.True(Directory.Exists(Path.Combine(savedFolder, "before")));
+                Assert.True(Directory.Exists(Path.Combine(savedFolder, "after")));
+                Assert.True(Directory.Exists(Path.Combine(savedFolder, "queries")));
+            }
+            finally
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true);
+            }
+        }
     }
 }
