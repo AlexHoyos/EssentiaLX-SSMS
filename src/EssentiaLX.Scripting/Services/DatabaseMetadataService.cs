@@ -38,6 +38,124 @@ ORDER BY name;";
             return databases;
         }
 
+        public async Task<IReadOnlyList<DatabaseObjectSummary>> SearchObjectsAsync(
+            string connectionString,
+            string searchTerm,
+            string databaseFilter = null,
+            int maxResults = 200,
+            CancellationToken ct = default)
+        {
+            var results = new List<DatabaseObjectSummary>();
+            if (string.IsNullOrWhiteSpace(connectionString) || string.IsNullOrWhiteSpace(searchTerm))
+            {
+                return results;
+            }
+
+            string pattern = $"%{searchTerm.Trim()}%";
+
+            using (var conn = new SqlConnection(connectionString))
+            {
+                await conn.OpenAsync(ct);
+
+                var targetDatabases = new List<string>();
+                if (!string.IsNullOrWhiteSpace(databaseFilter))
+                {
+                    targetDatabases.Add(databaseFilter.Trim());
+                }
+                else
+                {
+                    const string dbSql = @"
+SELECT name
+FROM sys.databases
+WHERE state = 0
+  AND HAS_DBACCESS(name) = 1
+  AND name NOT IN ('tempdb', 'model', 'msdb')
+ORDER BY name;";
+                    using (var dbCmd = new SqlCommand(dbSql, conn) { CommandTimeout = 5 })
+                    using (var dbReader = await dbCmd.ExecuteReaderAsync(ct))
+                    {
+                        while (await dbReader.ReadAsync(ct))
+                        {
+                            targetDatabases.Add(dbReader.GetString(0));
+                        }
+                    }
+                }
+
+                foreach (string db in targetDatabases)
+                {
+                    if (ct.IsCancellationRequested || results.Count >= maxResults) break;
+
+                    try
+                    {
+                        int remaining = Math.Max(1, maxResults - results.Count);
+                        string quotedDb = WhereClauseBuilder.QuoteIdentifier(db);
+                        string objSql = $@"
+SELECT TOP ({remaining}) SchemaName, ObjectName, ObjectType
+FROM (
+    SELECT s.name AS SchemaName,
+           o.name AS ObjectName,
+           CASE o.type
+               WHEN 'U'  THEN 'Table'
+               WHEN 'V'  THEN 'View'
+               WHEN 'P'  THEN 'StoredProcedure'
+               WHEN 'FN' THEN 'Function'
+               WHEN 'IF' THEN 'Function'
+               WHEN 'TF' THEN 'Function'
+               WHEN 'TR' THEN 'Trigger'
+               ELSE o.type_desc
+           END AS ObjectType
+    FROM {quotedDb}.sys.objects o
+    INNER JOIN {quotedDb}.sys.schemas s ON o.schema_id = s.schema_id
+    WHERE o.is_ms_shipped = 0
+      AND o.type IN ('U', 'V', 'P', 'FN', 'IF', 'TF', 'TR')
+      AND (
+          o.name LIKE @Pattern
+          OR (s.name + '.' + o.name) LIKE @Pattern
+      )
+
+    UNION ALL
+
+    SELECT s.name AS SchemaName,
+           t.name AS ObjectName,
+           'DataType' AS ObjectType
+    FROM {quotedDb}.sys.types t
+    INNER JOIN {quotedDb}.sys.schemas s ON t.schema_id = s.schema_id
+    WHERE t.is_user_defined = 1
+      AND (
+          t.name LIKE @Pattern
+          OR (s.name + '.' + t.name) LIKE @Pattern
+      )
+) AS Combined
+ORDER BY ObjectType, ObjectName;";
+
+                        using (var cmd = new SqlCommand(objSql, conn) { CommandTimeout = 5 })
+                        {
+                            cmd.Parameters.AddWithValue("@Pattern", pattern);
+                            using (var reader = await cmd.ExecuteReaderAsync(ct))
+                            {
+                                while (await reader.ReadAsync(ct))
+                                {
+                                    results.Add(new DatabaseObjectSummary
+                                    {
+                                        Database = db,
+                                        Schema = reader.GetString(0),
+                                        Name = reader.GetString(1),
+                                        ObjectType = reader.GetString(2)
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    catch
+                    {
+                        // Omitir bases de datos inaccesibles o sin permisos y continuar con las demás.
+                    }
+                }
+            }
+
+            return results;
+        }
+
         public async Task<IReadOnlyList<DatabaseObjectSummary>> ListDatabaseObjectsAsync(
             string connectionString,
             string databaseName,

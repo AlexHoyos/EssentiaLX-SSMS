@@ -82,6 +82,11 @@ namespace EssentiaLX.Scripting.Services
                     return db.StoredProcedures[selection.Name, selection.Schema]?.Urn;
                 case "function":
                     return db.UserDefinedFunctions[selection.Name, selection.Schema]?.Urn;
+                case "datatype":
+                case "userdefineddatatype":
+                case "userdefinedtabletype":
+                    return db.UserDefinedTableTypes[selection.Name, selection.Schema]?.Urn
+                        ?? db.UserDefinedDataTypes[selection.Name, selection.Schema]?.Urn;
                 default:
                     return db.Tables[selection.Name, selection.Schema]?.Urn;
             }
