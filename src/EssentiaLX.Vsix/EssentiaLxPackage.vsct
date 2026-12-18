@@ -2,6 +2,7 @@
 <CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable" xmlns:xs="http://www.w3.org/2001/XMLSchema">
   <Extern href="stdidcmd.h"/>
   <Extern href="vsshlids.h"/>
+  <Include href="KnownImageIds.vsct"/>
 
   <Commands package="guidEssentiaLxPackage">
     <Menus>
@@ -11,11 +12,26 @@
           <ButtonText>EssentiaLX-SSMS</ButtonText>
         </Strings>
       </Menu>
+
+      <!-- Barra superior de acceso rápido "Tracking" -->
+      <Menu guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingToolbar" priority="0x0100" type="Toolbar">
+        <CommandFlag>DefaultDocked</CommandFlag>
+        <Strings>
+          <ButtonText>Tracking</ButtonText>
+          <CommandName>EssentiaLX Tracking</CommandName>
+        </Strings>
+      </Menu>
     </Menus>
 
     <Groups>
       <Group guid="guidEssentiaLxCmdSet" id="EssentiaLxMenuGroup" priority="0x0600">
         <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTopMenu"/>
+      </Group>
+      <Group guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingMenuGroup" priority="0x0650">
+        <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTopMenu"/>
+      </Group>
+      <Group guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingToolbarGroup" priority="0x0100">
+        <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingToolbar"/>
       </Group>
       <Group guid="guidEssentiaLxCmdSet" id="SqlEditorContextGroup" priority="0x0600">
         <Parent guid="guidSHLMainMenu" id="IDM_VS_CTXT_CODEWIN"/>
@@ -46,6 +62,46 @@
           <ButtonText>Agregar a zona de trabajo...</ButtonText>
         </Strings>
       </Button>
+
+      <!-- Botón Play: Iniciar sesión de Tracking -->
+      <Button guid="guidEssentiaLxCmdSet" id="cmdidStartTracking" priority="0x0100" type="Button">
+        <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingToolbarGroup"/>
+        <Icon guid="ImageCatalogGuid" id="Run"/>
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <Strings>
+          <ButtonText>Tracking: Play</ButtonText>
+          <ToolTipText>Iniciar sesión de seguimiento de cambios (SPs, Funciones, Tipos y DML)</ToolTipText>
+        </Strings>
+      </Button>
+
+      <!-- Botón Stop: Detener sesión de Tracking (visible solo cuando la sesión está activa) -->
+      <Button guid="guidEssentiaLxCmdSet" id="cmdidStopTracking" priority="0x0101" type="Button">
+        <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingToolbarGroup"/>
+        <Icon guid="ImageCatalogGuid" id="Stop"/>
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>IconAndText</CommandFlag>
+        <CommandFlag>DynamicVisibility</CommandFlag>
+        <CommandFlag>DefaultInvisible</CommandFlag>
+        <CommandFlag>TextChanges</CommandFlag>
+        <Strings>
+          <ButtonText>Tracking: Stop</ButtonText>
+          <ToolTipText>Detener sesión de seguimiento y guardar objetos afectados</ToolTipText>
+        </Strings>
+      </Button>
+
+      <!-- Botón Consulta de Sesiones de Cambios -->
+      <Button guid="guidEssentiaLxCmdSet" id="cmdidViewTrackingSessions" priority="0x0200" type="Button">
+        <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingToolbarGroup"/>
+        <Icon guid="ImageCatalogGuid" id="History"/>
+        <CommandFlag>IconIsMoniker</CommandFlag>
+        <CommandFlag>IconAndText</CommandFlag>
+        <Strings>
+          <ButtonText>Sesiones Tracking</ButtonText>
+          <ToolTipText>Consultar sesiones de cambios guardadas (queries DML y diferencias)</ToolTipText>
+        </Strings>
+      </Button>
     </Buttons>
   </Commands>
 
@@ -59,6 +115,16 @@
     <CommandPlacement guid="guidEssentiaLxCmdSet" id="cmdidAddActiveScriptToWorkspace" priority="0x0200">
       <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxMenuGroup"/>
     </CommandPlacement>
+
+    <CommandPlacement guid="guidEssentiaLxCmdSet" id="cmdidStartTracking" priority="0x0100">
+      <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingMenuGroup"/>
+    </CommandPlacement>
+    <CommandPlacement guid="guidEssentiaLxCmdSet" id="cmdidStopTracking" priority="0x0101">
+      <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingMenuGroup"/>
+    </CommandPlacement>
+    <CommandPlacement guid="guidEssentiaLxCmdSet" id="cmdidViewTrackingSessions" priority="0x0200">
+      <Parent guid="guidEssentiaLxCmdSet" id="EssentiaLxTrackingMenuGroup"/>
+    </CommandPlacement>
   </CommandPlacements>
 
   <KeyBindings>
@@ -71,12 +137,18 @@
     <GuidSymbol name="guidEssentiaLxPackage" value="{7E41F901-8C44-4A89-9D2B-3F81E2B41001}" />
     <GuidSymbol name="guidEssentiaLxCmdSet" value="{7E41F901-8C44-4A89-9D2B-3F81E2B41002}">
       <IDSymbol name="EssentiaLxTopMenu" value="0x1000" />
+      <IDSymbol name="EssentiaLxTrackingToolbar" value="0x1005" />
       <IDSymbol name="EssentiaLxMenuGroup" value="0x1020" />
       <IDSymbol name="SqlEditorContextGroup" value="0x1021" />
       <IDSymbol name="DocTabContextGroup" value="0x1022" />
+      <IDSymbol name="EssentiaLxTrackingToolbarGroup" value="0x1023" />
+      <IDSymbol name="EssentiaLxTrackingMenuGroup" value="0x1024" />
       <IDSymbol name="cmdidGenerateScripts" value="0x0100" />
       <IDSymbol name="cmdidAddActiveScriptToWorkspace" value="0x0101" />
       <IDSymbol name="cmdidAddDocTabToWorkspace" value="0x0102" />
+      <IDSymbol name="cmdidStartTracking" value="0x0103" />
+      <IDSymbol name="cmdidStopTracking" value="0x0104" />
+      <IDSymbol name="cmdidViewTrackingSessions" value="0x0105" />
     </GuidSymbol>
 
     <!-- CommandSet nativo del Editor de Consultas SQL de SSMS -->

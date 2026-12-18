@@ -10,6 +10,7 @@ namespace EssentiaLX.Core.Storage
         public string TemplatesDirectory => Path.Combine(RootDirectory, "templates");
         public string WorkspacesDirectory => Path.Combine(RootDirectory, "workspaces");
         public string WorkspaceScriptsDirectory => Path.Combine(WorkspacesDirectory, "scripts");
+        public string TrackingDirectory => Path.Combine(RootDirectory, "tracking");
         public string LogsDirectory => Path.Combine(RootDirectory, "logs");
         public string SettingsFilePath => Path.Combine(RootDirectory, "settings.json");
 
@@ -27,7 +28,22 @@ namespace EssentiaLX.Core.Storage
             Directory.CreateDirectory(TemplatesDirectory);
             Directory.CreateDirectory(WorkspacesDirectory);
             Directory.CreateDirectory(WorkspaceScriptsDirectory);
+            Directory.CreateDirectory(TrackingDirectory);
             Directory.CreateDirectory(LogsDirectory);
+        }
+
+        public string GetTrackingSessionDirectory(string sessionFolderName)
+        {
+            string safe = SanitizeFileName(string.IsNullOrWhiteSpace(sessionFolderName) ? "session" : sessionFolderName);
+            if (string.IsNullOrWhiteSpace(safe)) safe = "session";
+            string dir = Path.Combine(TrackingDirectory, safe);
+            Directory.CreateDirectory(dir);
+            return dir;
+        }
+
+        public static string SanitizeSafeFileName(string name)
+        {
+            return SanitizeFileName(name ?? string.Empty).Replace("\\", "_").Replace("/", "_").Replace(":", "_");
         }
 
         public static string NormalizeServerKey(string serverKey)
