@@ -85,6 +85,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private readonly Func<string, string, CancellationToken, Task<IReadOnlyList<NativeDatabaseObjectInfo>>> _onSearchServerObjects;
         private readonly Action<string, string> _onRequestGenerateScripts;
         private readonly HashSet<ContextMenuStrip> _hookedContextMenus = new HashSet<ContextMenuStrip>();
+        private readonly HashSet<ContextMenu> _hookedLegacyContextMenus = new HashSet<ContextMenu>();
         private object _objectExplorerService;
         private TreeView _objectExplorerTree;
         private TreeNode _lastRightClickedNativeNode;
@@ -144,9 +145,11 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _objectExplorerTree.NodeMouseDoubleClick += OnNodeDoubleClick;
                 _objectExplorerTree.NodeMouseClick += OnNodeMouseClick;
                 _objectExplorerTree.ContextMenuStripChanged += OnTreeContextMenuStripChanged;
+                _objectExplorerTree.ContextMenuChanged += OnTreeLegacyContextMenuChanged;
                 _objectExplorerTree.BackColorChanged += OnTreeColorsChanged;
                 _objectExplorerTree.ForeColorChanged += OnTreeColorsChanged;
                 AttachNativeContextMenuHook(_objectExplorerTree.ContextMenuStrip);
+                AttachLegacyContextMenuHook(_objectExplorerTree.ContextMenu);
 
                 _searchController = new ObjectExplorerSearchController(
                     _objectExplorerTree,
@@ -824,6 +827,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _lastRightClickedNativeNode = e.Node;
                 AttachNativeContextMenuHook(e.Node.ContextMenuStrip);
                 AttachNativeContextMenuHook(_objectExplorerTree?.ContextMenuStrip);
+                AttachLegacyContextMenuHook(_objectExplorerTree?.ContextMenu);
                 return;
             }
 
@@ -887,6 +891,35 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     }
                     menu.Items.Add(new ToolStripSeparator());
                 }
+                else if (tag.Kind == "DatabaseObject" && tag.Item != null)
+                {
+                    var objInfo = new NativeDatabaseObjectInfo
+                    {
+                        ServerKey = tag.ServerKey,
+                        Database = tag.Item.Database,
+                        Schema = tag.Item.Schema,
+                        Name = tag.Item.Name,
+                        ObjectType = tag.Item.ObjectType,
+                        Urn = tag.Item.Urn
+                    };
+
+                    if (_onRequestGenerateObjectScriptOnly != null)
+                    {
+                        var genOnlyMenu = new ToolStripMenuItem("Generar script como");
+                        PopulateScriptModeSubMenu(genOnlyMenu, objInfo, _onRequestGenerateObjectScriptOnly);
+                        menu.Items.Add(genOnlyMenu);
+                    }
+
+                    if (_onRequestIncludeObjectAsScript != null)
+                    {
+                        var genAndAddMenu = new ToolStripMenuItem("Generar script y agregar a zona de trabajo como");
+                        PopulateScriptModeSubMenu(genAndAddMenu, objInfo, _onRequestIncludeObjectAsScript);
+                        menu.Items.Add(genAndAddMenu);
+                    }
+
+                    menu.Items.Add(new ToolStripSeparator());
+                }
+
                 menu.Items.Add("Quitar de zona de trabajo", null, (_, __) =>
                 {
                     if (tag.Item != null) _workspaceManager.RemoveItem(tag.ServerKey, tag.WorkspaceId, tag.Item.Id);
@@ -926,6 +959,101 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private void OnTreeContextMenuStripChanged(object sender, EventArgs e)
         {
             AttachNativeContextMenuHook(_objectExplorerTree?.ContextMenuStrip);
+        }
+
+        private void OnTreeLegacyContextMenuChanged(object sender, EventArgs e)
+        {
+            AttachLegacyContextMenuHook(_objectExplorerTree?.ContextMenu);
+        }
+
+        private void AttachLegacyContextMenuHook(ContextMenu menu)
+        {
+            if (menu == null) return;
+            if (_hookedLegacyContextMenus.Add(menu))
+            {
+                menu.Popup += OnLegacyContextMenuPopup;
+            }
+        }
+
+        private void OnLegacyContextMenuPopup(object sender, EventArgs e)
+        {
+            if (!(sender is ContextMenu menu)) return;
+
+            try
+            {
+                for (int i = menu.MenuItems.Count - 1; i >= 0; i--)
+                {
+                    if (string.Equals(menu.MenuItems[i].Tag as string, NativeMenuItemTag, StringComparison.Ordinal))
+                    {
+                        menu.MenuItems.RemoveAt(i);
+                    }
+                }
+
+                TreeNode targetNode = _objectExplorerTree?.SelectedNode ?? _lastRightClickedNativeNode;
+                if (targetNode == null || targetNode.Tag is WorkspaceNodeTag) return;
+
+                var info = TryResolveNativeDatabaseObject(targetNode);
+                if (info == null) return;
+
+                menu.MenuItems.Add(new MenuItem("-") { Tag = NativeMenuItemTag });
+
+                if (_onRequestGenerateObjectScriptOnly != null)
+                {
+                    var genOnly = new MenuItem($"Generar script de {info.DisplayTypeEs} como") { Tag = NativeMenuItemTag };
+                    PopulateLegacyScriptModeSubMenu(genOnly, info, _onRequestGenerateObjectScriptOnly);
+                    menu.MenuItems.Add(genOnly);
+                }
+
+                if (_onRequestIncludeObjectAsScript != null)
+                {
+                    var genAndAdd = new MenuItem($"Generar script y agregar {info.DisplayTypeEs} a zona de trabajo como") { Tag = NativeMenuItemTag };
+                    PopulateLegacyScriptModeSubMenu(genAndAdd, info, _onRequestIncludeObjectAsScript);
+                    menu.MenuItems.Add(genAndAdd);
+                }
+
+                if (_onRequestAddNativeObjectReference != null)
+                {
+                    var addRef = new MenuItem($"Agregar {info.DisplayTypeEs} a zona de trabajo...", (_, __) => _onRequestAddNativeObjectReference(info))
+                    {
+                        Tag = NativeMenuItemTag
+                    };
+                    menu.MenuItems.Add(addRef);
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.Error("Error al inyectar opciones en ContextMenu nativo de Object Explorer.", ex);
+            }
+        }
+
+        private static void PopulateLegacyScriptModeSubMenu(
+            MenuItem parentMenu,
+            NativeDatabaseObjectInfo info,
+            Action<NativeDatabaseObjectInfo, NativeScriptMode> handler)
+        {
+            string type = (info.ObjectType ?? string.Empty).ToLowerInvariant();
+            if (type == "table")
+            {
+                parentMenu.MenuItems.Add(new MenuItem("INSERT", (_, __) => handler(info, NativeScriptMode.Insert)));
+                parentMenu.MenuItems.Add(new MenuItem("UPDATE", (_, __) => handler(info, NativeScriptMode.Update)));
+                parentMenu.MenuItems.Add(new MenuItem("-"));
+                parentMenu.MenuItems.Add(new MenuItem("CREATE", (_, __) => handler(info, NativeScriptMode.Create)));
+                parentMenu.MenuItems.Add(new MenuItem("DROP", (_, __) => handler(info, NativeScriptMode.Drop)));
+                parentMenu.MenuItems.Add(new MenuItem("DROP AND CREATE", (_, __) => handler(info, NativeScriptMode.DropAndCreate)));
+            }
+            else if (type == "view" || type == "storedprocedure" || type == "function" || type == "trigger")
+            {
+                parentMenu.MenuItems.Add(new MenuItem("CREATE", (_, __) => handler(info, NativeScriptMode.Create)));
+                parentMenu.MenuItems.Add(new MenuItem("ALTER OR CREATE", (_, __) => handler(info, NativeScriptMode.AlterOrCreate)));
+                parentMenu.MenuItems.Add(new MenuItem("DROP", (_, __) => handler(info, NativeScriptMode.Drop)));
+                parentMenu.MenuItems.Add(new MenuItem("DROP AND CREATE", (_, __) => handler(info, NativeScriptMode.DropAndCreate)));
+            }
+            else
+            {
+                parentMenu.MenuItems.Add(new MenuItem("CREATE", (_, __) => handler(info, NativeScriptMode.Create)));
+                parentMenu.MenuItems.Add(new MenuItem("DROP", (_, __) => handler(info, NativeScriptMode.Drop)));
+                parentMenu.MenuItems.Add(new MenuItem("DROP AND CREATE", (_, __) => handler(info, NativeScriptMode.DropAndCreate)));
+            }
         }
 
         private void AttachNativeContextMenuHook(ContextMenuStrip menu)
@@ -1135,7 +1263,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
 
             var infoProp = t.GetProperty("NodeInformation", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            object infoObj = infoProp?.GetValue(node);
+            object infoObj = infoProp?.GetValue(node) ?? node.Tag;
             if (infoObj != null)
             {
                 foreach (string propName in new[] { "Context", "Urn", "InvariantName" })
@@ -1197,12 +1325,22 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
             _hookedContextMenus.Clear();
 
+            foreach (var legacyMenu in _hookedLegacyContextMenus)
+            {
+                if (legacyMenu != null)
+                {
+                    legacyMenu.Popup -= OnLegacyContextMenuPopup;
+                }
+            }
+            _hookedLegacyContextMenus.Clear();
+
             if (_objectExplorerTree != null)
             {
                 _objectExplorerTree.AfterExpand -= OnTreeAfterExpand;
                 _objectExplorerTree.NodeMouseDoubleClick -= OnNodeDoubleClick;
                 _objectExplorerTree.NodeMouseClick -= OnNodeMouseClick;
                 _objectExplorerTree.ContextMenuStripChanged -= OnTreeContextMenuStripChanged;
+                _objectExplorerTree.ContextMenuChanged -= OnTreeLegacyContextMenuChanged;
                 _objectExplorerTree.BackColorChanged -= OnTreeColorsChanged;
                 _objectExplorerTree.ForeColorChanged -= OnTreeColorsChanged;
             }

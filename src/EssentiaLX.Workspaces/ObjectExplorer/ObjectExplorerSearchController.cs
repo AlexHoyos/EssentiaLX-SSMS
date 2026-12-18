@@ -76,6 +76,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
         private Font _categoryFont;
         private Color _categoryTextColor = Color.CornflowerBlue;
         private Color _itemTextColor = Color.White;
+        private Color _barBorderColor = Color.Gray;
         private System.Windows.Forms.Timer _debounceTimer;
         private CancellationTokenSource _searchCts;
         private bool _attached;
@@ -120,16 +121,17 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 _searchBarPanel = new Panel
                 {
                     Dock = DockStyle.Top,
-                    Height = 28,
-                    Padding = new Padding(4, 3, 4, 3),
+                    Height = 38,
+                    Padding = new Padding(6, 6, 6, 7),
                     Visible = true
                 };
+                _searchBarPanel.Paint += OnSearchBarPanelPaint;
 
                 _clearButton = new Button
                 {
                     Text = "✕",
                     Dock = DockStyle.Right,
-                    Width = 24,
+                    Width = 26,
                     FlatStyle = FlatStyle.Flat,
                     TabStop = false,
                     Cursor = Cursors.Hand
@@ -185,7 +187,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                     ShowRootLines = true
                 };
                 _resultsTree.NodeMouseDoubleClick += OnResultsTreeDoubleClick;
-                _resultsTree.NodeMouseClick += OnResultsTreeMouseClick;
+                _resultsTree.MouseUp += OnResultsTreeMouseUp;
                 _resultsTree.KeyDown += OnResultsTreeKeyDown;
 
                 _resultsPanel.Controls.Add(_resultsTree);
@@ -256,8 +258,10 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
 
             _itemTextColor = fg;
             _categoryTextColor = isDark ? Color.FromArgb(120, 185, 255) : Color.FromArgb(0, 90, 165);
+            _barBorderColor = isDark ? Color.FromArgb(70, 70, 74) : Color.FromArgb(204, 204, 204);
 
             _searchBarPanel.BackColor = barBg;
+            _searchBarPanel.Invalidate();
             _searchTextBox.BackColor = inputBg;
             _searchTextBox.ForeColor = fg;
             _clearButton.BackColor = barBg;
@@ -293,6 +297,22 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             EnsureSearchBarVisible();
         }
 
+        private void OnSearchBarPanelPaint(object sender, PaintEventArgs e)
+        {
+            if (_searchBarPanel == null) return;
+            using (var pen = new Pen(_barBorderColor, 1f))
+            {
+                int y = _searchBarPanel.ClientSize.Height - 1;
+                e.Graphics.DrawLine(pen, 0, y, _searchBarPanel.ClientSize.Width, y);
+            }
+        }
+
+        private int GetPreferredSearchBarHeight()
+        {
+            int tbHeight = _searchTextBox != null ? _searchTextBox.PreferredHeight : 22;
+            return Math.Max(38, tbHeight + 14);
+        }
+
         private void EnsureSearchBarVisible()
         {
             if (!_attached || _isAdjustingLayout || _tree == null || _tree.IsDisposed || _searchBarPanel == null || _searchBarPanel.IsDisposed)
@@ -303,7 +323,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             _isAdjustingLayout = true;
             try
             {
-                int barHeight = 28;
+                int barHeight = GetPreferredSearchBarHeight();
 
                 if (_hostedInsideTree)
                 {
@@ -314,6 +334,7 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
                 }
                 else
                 {
+                    _searchBarPanel.Height = barHeight;
                     bool overlapped = _searchBarPanel.Height <= 0
                         || _searchBarPanel.Width <= 0
                         || _tree.Bounds.IntersectsWith(_searchBarPanel.Bounds);
@@ -726,12 +747,15 @@ namespace EssentiaLX.Workspaces.ObjectExplorer
             }
         }
 
-        private void OnResultsTreeMouseClick(object sender, TreeNodeMouseClickEventArgs e)
+        private void OnResultsTreeMouseUp(object sender, MouseEventArgs e)
         {
-            if (e.Button != MouseButtons.Right || e.Node == null) return;
-            _resultsTree.SelectedNode = e.Node;
+            if (e.Button != MouseButtons.Right) return;
 
-            if (!(e.Node.Tag is ObjectExplorerSearchItem item)) return;
+            TreeNode clickedNode = _resultsTree.GetNodeAt(e.X, e.Y) ?? _resultsTree.GetNodeAt(24, e.Y);
+            if (clickedNode == null) return;
+
+            _resultsTree.SelectedNode = clickedNode;
+            if (!(clickedNode.Tag is ObjectExplorerSearchItem item)) return;
 
             var menu = new ContextMenuStrip();
 
